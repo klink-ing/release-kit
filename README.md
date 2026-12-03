@@ -58,6 +58,16 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
        release-kit:
          patterns: ["klink-ing/release-kit*"]
    ```
+8. **Existing prerelease tags.** semantic-release counts a prerelease tag as the integration branch's last release only if the tag's git note (`refs/notes/semantic-release-<tag>`) lists the `alpha` channel. If the repo's prereleases were published on another channel, the first release tries to recreate an existing tag and fails. Add `alpha` to each prerelease tag's note before merging:
+
+   ```sh
+   git fetch origin 'refs/notes/*:refs/notes/*' --tags
+   for t in $(git tag -l 'v*-*'); do
+     ref=semantic-release-$t
+     git notes --ref=$ref add -f -m "$(git notes --ref=$ref show $t | jq -c '.channels |= (. + ["alpha"] | unique)')" $t
+     git push -f origin refs/notes/$ref
+   done
+   ```
 
 ## Writing PRs and release notes
 
