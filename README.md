@@ -79,14 +79,17 @@ Copy this section into each repo's agent docs (`AGENTS.md` or `CLAUDE.md`) and r
 
 PRs are squash-merged, so the title becomes the commit subject and the description becomes its body. Both feed the release.
 
-**Title:** [Conventional Commits](https://www.conventionalcommits.org), checked in CI: `type(scope): description`, with `feat`, `fix`, `perf`, `docs`, `chore`, `test`, `ci`, `style` or `revert` (`refactor` and `build` are rejected). The type sets the next version: `feat` is a minor release, `fix` and `perf` a patch, and `!` just before the colon a major (`feat!:`, `feat(pill)!:`). Mark a change `!` only if it breaks something in the last stable release. A `feat`, `fix` or `perf` title is also the PR's line in the alpha and beta release notes when it has no release note, so write it to read well there.
+**Title:** [Conventional Commits](https://www.conventionalcommits.org), checked in CI: `type(scope): description`, with `feat`, `fix`, `perf`, `docs`, `chore`, `test`, `ci`, `style` or `revert` (`refactor` and `build` are rejected). The type sets the next version: `feat` is a minor release, `fix` and `perf` a patch, and `!` just before the colon a major (`feat!:`, `feat(pill)!:`). Mark a change `!` only if it breaks something in the last stable release. `docs`, `chore`, `test`, `ci` and `style` don't release. A `feat`, `fix` or `perf` title is also the PR's line in the alpha and beta release notes when it has no release note, so write it to read well there.
 
 **Description:** keep it short: what changed and why, then a test plan. Don't start a line with `BREAKING CHANGE:` unless the PR is one; that line alone makes the next release a major.
 
 ### Branches
 
 - Feature work goes into `main` (squash-merged) and is released to `@alpha`.
-- `beta` (`@beta`) and `stable` (`@latest`) move by promotion: a PR from `main` into `beta` or `stable`, or from `beta` into `stable`, merged by adding the `promote` label, never the merge button (a required check keeps it shut). The bot fast-forwards the target to the PR's head.
+- `beta` (`@beta`) and `stable` (`@latest`) move by promotion: a PR from `main` into `beta` or `stable`, or from `beta` into `stable`, merged by adding the `promote` label, never the merge button (a required check keeps it shut). The bot waits for the PR's checks, then fast-forwards the target to the commit the head was on when the label was added. If the head moves after that, it refuses; add the label again.
+- A promotion publishes to npm, so open one, add the label, or start the workflow only when asked. To open one: `gh pr create --base beta --head main`.
+- A target branch created before the repo adopted the kit has no `promote.yml`, and the label does nothing there. Start the run from `main` instead: `gh workflow run promote.yml --ref main -f pr=<number>`.
+- There's no releasing an arbitrary commit: a promotion moves the target to the head's tip. To hold a release candidate while `main` moves on, promote it into `beta`, then promote `beta` into `stable` when it's ready.
 - A hotfix is a PR straight into `stable` or `beta`. It releases as soon as it merges, and the release workflow merges it back down. Until that sync lands, promotions into that branch are refused.
 - Branch names need a folder (`claude/…`, `fix/…`).
 
