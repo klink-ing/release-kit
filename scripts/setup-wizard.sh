@@ -330,7 +330,7 @@ pause
 
 # ── 6 ─────────────────────────────────────────────────────────────────────
 stage "Retire a stale dist-tag"
-say "Before the kit, colander's prereleases went to @main. Once @alpha exists, @main can go."
+say "A repo whose prereleases went to @main before the kit can drop that tag once @alpha exists."
 ask NPM_PACKAGE "npm package name (blank to skip):"
 if [[ -n "$NPM_PACKAGE" ]]; then
   tags=$(npm view "$NPM_PACKAGE" dist-tags --json 2>/dev/null || echo '{}')
@@ -339,7 +339,16 @@ if [[ -n "$NPM_PACKAGE" ]]; then
     warn "No @alpha yet: wait for the first alpha release on the kit, then run this again."
     SKIPPED+=("npm dist-tag rm $NPM_PACKAGE main (after the first @alpha)")
   elif grep -q '"main"' <<<"$tags" && confirm "Remove @main from $NPM_PACKAGE?"; then
-    npm dist-tag rm "$NPM_PACKAGE" main
+    if ! npm whoami >/dev/null 2>&1; then
+      say "npm isn't logged in on this machine. npm login opens a browser to sign in."
+      confirm "Run npm login now?" && npm login || true
+    fi
+    if npm dist-tag rm "$NPM_PACKAGE" main; then
+      say "@main removed."
+    else
+      warn "Couldn't remove @main (see npm's error above)."
+      SKIPPED+=("npm login, then npm dist-tag rm $NPM_PACKAGE main")
+    fi
   fi
 fi
 pause
