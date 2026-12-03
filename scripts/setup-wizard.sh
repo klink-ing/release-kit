@@ -198,181 +198,457 @@ finish() {
 # the whole file before the first prompt, so an edit mid-run can't break it.
 # ──────────────────────────────────────────────────────────────────────────
 
+
 run_wizard() {
 
-# Usage: scripts/setup-wizard.sh <owner/repo> [integration branch]
-REPO="${1:?Usage: scripts/setup-wizard.sh <owner/repo> [integration branch]}"
+USAGE="Usage: scripts/setup-wizard.sh <owner/repo> [integration branch] [--redo | --check]"
+REDO=0
+CHECK_ONLY=0
+args=()
+for arg in "$@"; do
+  case $arg in
+    --redo) REDO=1 ;;
+    --check) CHECK_ONLY=1 ;;
+    -h | --help) echo "$USAGE"; return 0 ;;
+    *) args+=("$arg") ;;
+  esac
+done
+set -- ${args[@]+"${args[@]}"}
+REPO="${1:?$USAGE}"
 INTEGRATION="${2:-main}"
 OWNER="${REPO%%/*}"
-# Remembers the app's IDs (never its key) across repos, so the second repo
-# skips the app's creation.
+
+for tool in gh jq curl openssl npm; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "The wizard needs $tool on PATH." >&2; return 1; }
+done
+gh auth status >/dev/null 2>&1 || { echo "Log in to gh first: gh auth login" >&2; return 1; }
+
+# Remembers the app's IDs and the path to its private key (never the key
+# itself) for every repo, and a few per-repo answers under keys ending in the
+# repo's name.
 ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/release-kit/wizard.env"
 mkdir -p "$(dirname "$ENV_FILE")"
+REPO_KEY=${REPO//[^A-Za-z0-9]/_}
 
 TOTAL_STAGES=7
+STAGE_NAMES=("" "The release app" "Install it on $REPO" "The branch-bot environment" \
+  "Let the app past the PR rules" "Require the promotion guard" "Retire a stale dist-tag" "Docs site")
 
-banner "release-kit setup for $REPO"
+# ── Helpers ───────────────────────────────────────────────────────────────
 
-# ── 1 ─────────────────────────────────────────────────────────────────────
-stage "The release app"
-say "One GitHub App pushes release branches for every repo on the kit."
-if [[ -n "$(_existing RELEASE_APP_ID || true)" ]] && confirm "You've made the app already (ID $(_existing RELEASE_APP_ID)). Reuse it?"; then
-  RELEASE_APP_ID=$(_existing RELEASE_APP_ID)
-  RELEASE_APP_CLIENT_ID=$(_existing RELEASE_APP_CLIENT_ID)
-  RELEASE_APP_SLUG=$(_existing RELEASE_APP_SLUG)
-else
-  open_url "https://github.com/organizations/klink-ing/settings/apps/new"
-  step "GitHub App name: something like 'klink-release-bot' (names are global)."
-  step "Homepage URL: https://github.com/klink-ing/release-kit"
-  step "Webhook: untick 'Active'."
-  step "Repository permissions: Contents → Read and write, Workflows → Read and write."
-  note "  Metadata turns read-only by itself. Leave everything else at 'No access'."
-  step "Where can this GitHub App be installed? → 'Any account' (so dogmar can install it too)."
-  step "Create GitHub App."
-  pause "Press Enter once it's created."
-  step "On the app's page, copy the App ID."
-  ask RELEASE_APP_ID "App ID:"
-  step "Copy the Client ID."
-  ask RELEASE_APP_CLIENT_ID "Client ID:"
-  step "The app's public link is https://github.com/apps/<slug>: copy the slug."
-  ask RELEASE_APP_SLUG "Slug:"
-  write_env RELEASE_APP_ID "$RELEASE_APP_ID"
-  write_env RELEASE_APP_CLIENT_ID "$RELEASE_APP_CLIENT_ID"
-  write_env RELEASE_APP_SLUG "$RELEASE_APP_SLUG"
-  step "Under 'Private keys', Generate a private key. A .pem file downloads."
-  note "  Keep it in your password manager: the next repo needs it too."
-  pause "Press Enter once you have the .pem file."
-fi
+saved() { _existing "$1" || true; }
+repo_saved() { saved "${1}__$REPO_KEY"; }
+remember() { write_env "$1" "$2" >/dev/null; }
+remember_repo() { remember "${1}__$REPO_KEY" "$2"; }
+ok() { printf '  %s✓%s %s\n' "$GREEN" "$RESET" "$1"; }
 
-# ── 2 ─────────────────────────────────────────────────────────────────────
-stage "Install it on $REPO"
-open_url "https://github.com/apps/$RELEASE_APP_SLUG/installations/new"
-step "Pick the '$OWNER' account."
-step "If it's installed there already, Configure it instead."
-step "Repository access: Only select repositories → add ${REPO#*/} (keep any already there)."
-step "Install (or Save)."
-pause "Press Enter once $REPO is selected."
+# Each check_N sets STATUS (done, todo or blocked) and DETAIL for stage N
+# without changing anything. The wizard runs every check before it starts,
+# and each one again just before its stage, so it sees what earlier stages did.
+STATUS="" DETAIL=""
+is() { STATUS=$1; DETAIL=$2; }
 
-# ── 3 ─────────────────────────────────────────────────────────────────────
-stage "The branch-bot environment"
-say "Only jobs in this environment, on the release branches, can read the app's key."
-gh api -X PUT "repos/$REPO/environments/branch-bot" --input - >/dev/null <<JSON
+# The app's key signs a short-lived token (a JWT) that asks GitHub, as the
+# app, where it's installed. GitHub's answer also proves the key is the app's.
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+app_jwt() { # app_jwt <pem>
+  local now head body
+  now=$(date +%s)
+  head=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+  body=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 300)) "$RELEASE_APP_CLIENT_ID" | b64url)
+  printf '%s.%s.%s' "$head" "$body" \
+    "$(printf '%s.%s' "$head" "$body" | openssl dgst -sha256 -sign "$1" -binary | b64url)"
+}
+app_get() { # app_get <pem> <api path>: GET as the app; fails unless GitHub says 2xx
+  curl -fsS -H "Authorization: Bearer $(app_jwt "$1")" \
+    -H "Accept: application/vnd.github+json" "https://api.github.com/$2" 2>/dev/null
+}
+key_matches() { # key_matches <pem>: whether it's a live private key for the release app
+  [[ -f $1 ]] && grep -q "PRIVATE KEY" "$1" 2>/dev/null || return 1
+  [[ "$(app_get "$1" app | jq -r .id 2>/dev/null)" == "$RELEASE_APP_ID" ]]
+}
+
+# KEY_FILE is the app's private key, found without asking when possible: the
+# path saved last time, then the newest matching download.
+KEY_FILE=""
+find_key() {
+  [[ -n $KEY_FILE ]] && return 0
+  [[ -n $RELEASE_APP_SLUG ]] || return 1
+  local candidates=() file
+  candidates+=("$(saved RELEASE_APP_KEY_FILE)")
+  while IFS= read -r file; do candidates+=("$file"); done < <(
+    ls -t "$HOME"/Downloads/"$RELEASE_APP_SLUG".*.private-key.pem 2>/dev/null || true)
+  for file in "${candidates[@]}"; do
+    if [[ -n $file ]] && key_matches "$file"; then
+      KEY_FILE=$file
+      [[ $file == "$(saved RELEASE_APP_KEY_FILE)" ]] || remember RELEASE_APP_KEY_FILE "$file"
+      return 0
+    fi
+  done
+  return 1
+}
+need_key() {
+  find_key && return 0
+  local path
+  while true; do
+    ask RELEASE_APP_KEY_FILE "Path to the app's .pem file:" || return 1
+    path="${RELEASE_APP_KEY_FILE/#\~/$HOME}"
+    if key_matches "$path"; then
+      KEY_FILE=$path
+      remember RELEASE_APP_KEY_FILE "$path"
+      ok "Key checked with GitHub. Saved its path (not the key) in $ENV_FILE."
+      return 0
+    fi
+    warn "That isn't a current private key for $RELEASE_APP_SLUG."
+  done
+}
+
+# Repository rulesets with a pull_request rule, as "id<TAB>name" lines.
+pr_rulesets() {
+  local id name
+  while IFS=$'\t' read -r id name; do
+    [[ -n $id ]] || continue
+    if [[ "$(gh api "repos/$REPO/rulesets/$id" --jq 'any(.rules[]; .type == "pull_request")')" == true ]]; then
+      printf '%s\t%s\n' "$id" "$name"
+    fi
+  done < <(gh api "repos/$REPO/rulesets" \
+    --jq '.[] | select(.target == "branch" and .source_type == "Repository") | "\(.id)\t\(.name)"')
+}
+
+# The package the repo's release.yml publishes, from its pkg-root, unless
+# that package.json is private (a workspace root, or a repo not on the kit yet).
+detect_package() {
+  local root path
+  root=$(gh api "repos/$REPO/contents/.github/workflows/release.yml?ref=$INTEGRATION" --jq .content 2>/dev/null |
+    base64 --decode 2>/dev/null | sed -n "s/^ *pkg-root: *['\"]*\([^'\"]*\)['\"]* *$/\1/p" | head -n1) || true
+  path=package.json
+  [[ -n $root && $root != . ]] && path="$root/package.json"
+  gh api "repos/$REPO/contents/$path?ref=$INTEGRATION" --jq .content 2>/dev/null |
+    base64 --decode 2>/dev/null | jq -r 'select(.private != true) | .name // empty' 2>/dev/null || true
+}
+
+# ── Checks ────────────────────────────────────────────────────────────────
+
+check_1() {
+  RELEASE_APP_ID=$(saved RELEASE_APP_ID)
+  RELEASE_APP_CLIENT_ID=$(saved RELEASE_APP_CLIENT_ID)
+  RELEASE_APP_SLUG=$(saved RELEASE_APP_SLUG)
+  if [[ -z $RELEASE_APP_SLUG || "$(gh api "apps/$RELEASE_APP_SLUG" --jq .id 2>/dev/null)" != "$RELEASE_APP_ID" ]]; then
+    is todo "create the app"
+  elif find_key; then
+    is done "$RELEASE_APP_SLUG, key at ${KEY_FILE/#$HOME/~}"
+  else
+    is todo "$RELEASE_APP_SLUG exists, but its private key file wasn't found"
+  fi
+}
+
+check_2() {
+  if [[ -z $KEY_FILE ]]; then
+    is todo "can't check without the app's key"
+  elif app_get "$KEY_FILE" "repos/$REPO/installation" >/dev/null; then
+    is done "installed, with access to $REPO"
+  else
+    is todo "not installed on $REPO"
+  fi
+}
+
+ENV_MISSING=()
+check_3() {
+  ENV_MISSING=()
+  local policies variable secret branch
+  policies=$(gh api "repos/$REPO/environments/branch-bot/deployment-branch-policies" \
+    --jq '.branch_policies[].name' 2>/dev/null) || policies=""
+  for branch in "$INTEGRATION" beta stable; do
+    grep -qx "$branch" <<<"$policies" || ENV_MISSING+=("deployments from $branch")
+  done
+  variable=$(gh variable get RELEASE_BOT_CLIENT_ID --env branch-bot -R "$REPO" 2>/dev/null) || variable=""
+  [[ -n $variable && $variable == "$RELEASE_APP_CLIENT_ID" ]] || ENV_MISSING+=("RELEASE_BOT_CLIENT_ID")
+  secret=$(gh secret list --env branch-bot -R "$REPO" --json name --jq '.[].name' 2>/dev/null) || secret=""
+  grep -qx RELEASE_BOT_PRIVATE_KEY <<<"$secret" || ENV_MISSING+=("RELEASE_BOT_PRIVATE_KEY")
+  if (( ${#ENV_MISSING[@]} )); then
+    is todo "missing: $(IFS=,; echo "${ENV_MISSING[*]}" | sed 's/,/, /g')"
+  else
+    is done "limited to $INTEGRATION, beta and stable, with the client ID and key"
+  fi
+}
+
+RULESETS_TODO=()
+check_4() {
+  RULESETS_TODO=()
+  local id name all=0
+  [[ -n $RELEASE_APP_ID ]] || { is todo "needs the app first"; return; }
+  while IFS=$'\t' read -r id name; do
+    [[ -n $id ]] || continue
+    all=$((all + 1))
+    if [[ "$(gh api "repos/$REPO/rulesets/$id" --jq "any((.bypass_actors // [])[];
+        .actor_type == \"Integration\" and .actor_id == $RELEASE_APP_ID and .bypass_mode == \"always\")")" != true ]]; then
+      RULESETS_TODO+=("$id"$'\t'"$name")
+    fi
+  done < <(pr_rulesets)
+  if (( all == 0 )); then
+    is blocked "$REPO has no ruleset that requires a PR"
+  elif (( ${#RULESETS_TODO[@]} )); then
+    is todo "${#RULESETS_TODO[@]} of $all PR rulesets don't let the app bypass them"
+  else
+    is done "the app bypasses all $all PR rulesets"
+  fi
+}
+
+GUARD_RULESET=""
+check_5() {
+  if ! gh api "repos/$REPO/contents/.github/workflows/promotion-guard.yml?ref=$INTEGRATION" >/dev/null 2>&1; then
+    is blocked "waiting for the kit's workflows on $INTEGRATION"
+    return
+  fi
+  GUARD_RULESET=$(gh api "repos/$REPO/rulesets" \
+    --jq '.[] | select(.name == "Require PR" and .source_type == "Repository") | .id' 2>/dev/null) || true
+  [[ -n $GUARD_RULESET ]] || GUARD_RULESET=$(pr_rulesets | head -n1 | cut -f1)
+  if [[ -z $GUARD_RULESET ]]; then
+    is blocked "$REPO has no ruleset that requires a PR"
+  elif [[ "$(gh api "repos/$REPO/rulesets/$GUARD_RULESET" --jq 'any(.rules[]; .type == "required_status_checks"
+      and any(.parameters.required_status_checks[]; .context == "promotion-guard"))')" == true ]]; then
+    is done "required"
+  else
+    is todo "not required yet"
+  fi
+}
+
+NPM_PACKAGE=""
+check_6() {
+  NPM_PACKAGE=$(repo_saved NPM_PACKAGE)
+  [[ -n $NPM_PACKAGE ]] || NPM_PACKAGE=$(detect_package)
+  if [[ -z $NPM_PACKAGE ]]; then
+    is todo "which npm package?"
+    return
+  elif [[ $NPM_PACKAGE == - ]]; then
+    is done "no npm package"
+    return
+  fi
+  local tags
+  if ! tags=$(npm view "$NPM_PACKAGE" dist-tags --json 2>/dev/null); then
+    is done "$NPM_PACKAGE isn't on npm yet"
+  elif ! grep -q '"main"' <<<"$tags"; then
+    is done "$NPM_PACKAGE has no @main tag"
+  elif ! grep -q '"alpha"' <<<"$tags"; then
+    is blocked "waiting for $NPM_PACKAGE's first @alpha"
+  else
+    is todo "$NPM_PACKAGE still has @main"
+  fi
+}
+
+check_7() {
+  local docs
+  docs=$(repo_saved DOCS_DONE)
+  if [[ -n $docs ]]; then is done "$docs"; else is todo "production should deploy from stable"; fi
+}
+
+# ── Stages ────────────────────────────────────────────────────────────────
+
+stage_1() {
+  say "One GitHub App pushes release branches for every repo on the kit."
+  if [[ -z $RELEASE_APP_SLUG || "$(gh api "apps/$RELEASE_APP_SLUG" --jq .id 2>/dev/null)" != "$RELEASE_APP_ID" ]]; then
+    open_url "https://github.com/organizations/klink-ing/settings/apps/new"
+    step "GitHub App name: something like 'klink-release-bot' (names are global)."
+    step "Homepage URL: https://github.com/klink-ing/release-kit"
+    step "Webhook: untick 'Active'."
+    step "Repository permissions: Contents → Read and write, Workflows → Read and write."
+    note "  Metadata turns read-only by itself. Leave everything else at 'No access'."
+    step "Where can this GitHub App be installed? → 'Any account' (so dogmar can install it too)."
+    step "Create GitHub App."
+    pause "Press Enter once it's created."
+    step "On the app's page, copy the App ID."
+    ask RELEASE_APP_ID "App ID:"
+    step "Copy the Client ID."
+    ask RELEASE_APP_CLIENT_ID "Client ID:"
+    step "The app's public link is https://github.com/apps/<slug>: copy the slug."
+    ask RELEASE_APP_SLUG "Slug:"
+    write_env RELEASE_APP_ID "$RELEASE_APP_ID"
+    write_env RELEASE_APP_CLIENT_ID "$RELEASE_APP_CLIENT_ID"
+    write_env RELEASE_APP_SLUG "$RELEASE_APP_SLUG"
+  else
+    ok "Using $RELEASE_APP_SLUG (ID $RELEASE_APP_ID)."
+  fi
+  if ! find_key; then
+    say "The wizard needs the app's private key to set its secret and check where it's installed."
+    step "If you don't have the .pem file: https://github.com/settings/apps/$RELEASE_APP_SLUG"
+    note "  (the app's settings page) → Private keys → Generate a private key."
+    note "  Only its path is saved. Keep the file somewhere stable, or in your password manager."
+    need_key
+  fi
+}
+
+stage_2() {
+  open_url "https://github.com/apps/$RELEASE_APP_SLUG/installations/new"
+  step "Pick the '$OWNER' account."
+  step "If it's installed there already, Configure it instead."
+  step "Repository access: Only select repositories → add ${REPO#*/} (keep any already there)."
+  step "Install (or Save)."
+  pause "Press Enter once $REPO is selected."
+  until app_get "$KEY_FILE" "repos/$REPO/installation" >/dev/null; do
+    warn "GitHub doesn't list $REPO in the app's installation yet."
+    if ! confirm "Check again?"; then
+      SKIPPED+=("Install $RELEASE_APP_SLUG on $REPO")
+      return
+    fi
+  done
+  ok "Installed, with access to $REPO."
+}
+
+stage_3() {
+  say "Only jobs in this environment, on the release branches, can read the app's key."
+  gh api -X PUT "repos/$REPO/environments/branch-bot" --input - >/dev/null <<JSON
 {"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
 JSON
-for branch in "$INTEGRATION" beta stable; do
-  gh api -X POST "repos/$REPO/environments/branch-bot/deployment-branch-policies" \
-    -f name="$branch" -f type=branch >/dev/null 2>&1 || true
-done
-printf '  %s✓%s branch-bot limited to %s, beta and stable\n' "$GREEN" "$RESET" "$INTEGRATION"
-gh variable set RELEASE_BOT_CLIENT_ID --env branch-bot -R "$REPO" --body "$RELEASE_APP_CLIENT_ID" >/dev/null
-printf '  %s✓ set%s variable RELEASE_BOT_CLIENT_ID\n' "$GREEN" "$RESET"
-ask RELEASE_APP_KEY_FILE "Path to the app's .pem file:"
-RELEASE_APP_KEY_FILE="${RELEASE_APP_KEY_FILE/#\~/$HOME}"
-while [[ ! -f "$RELEASE_APP_KEY_FILE" ]] || ! grep -q "BEGIN RSA PRIVATE KEY\|BEGIN PRIVATE KEY" "$RELEASE_APP_KEY_FILE"; do
-  warn "That isn't a private key file."
-  ask RELEASE_APP_KEY_FILE "Path to the app's .pem file:"
-  RELEASE_APP_KEY_FILE="${RELEASE_APP_KEY_FILE/#\~/$HOME}"
-done
-gh secret set RELEASE_BOT_PRIVATE_KEY --env branch-bot -R "$REPO" <"$RELEASE_APP_KEY_FILE"
-WRITTEN_SECRET+=("RELEASE_BOT_PRIVATE_KEY (branch-bot)")
-printf '  %s✓ set%s secret RELEASE_BOT_PRIVATE_KEY\n' "$GREEN" "$RESET"
-pause
+  local branch
+  for branch in "$INTEGRATION" beta stable; do
+    gh api -X POST "repos/$REPO/environments/branch-bot/deployment-branch-policies" \
+      -f name="$branch" -f type=branch >/dev/null 2>&1 || true
+  done
+  ok "branch-bot limited to $INTEGRATION, beta and stable"
+  gh variable set RELEASE_BOT_CLIENT_ID --env branch-bot -R "$REPO" --body "$RELEASE_APP_CLIENT_ID" >/dev/null
+  ok "variable RELEASE_BOT_CLIENT_ID"
+  if printf '%s\n' ${ENV_MISSING[@]+"${ENV_MISSING[@]}"} | grep -qx RELEASE_BOT_PRIVATE_KEY ||
+      { (( REDO )) && confirm "RELEASE_BOT_PRIVATE_KEY is set. Replace it?"; }; then
+    need_key
+    gh secret set RELEASE_BOT_PRIVATE_KEY --env branch-bot -R "$REPO" <"$KEY_FILE"
+    WRITTEN_SECRET+=("RELEASE_BOT_PRIVATE_KEY (branch-bot)")
+    ok "secret RELEASE_BOT_PRIVATE_KEY"
+  else
+    ok "secret RELEASE_BOT_PRIVATE_KEY was already set"
+  fi
+}
 
-# ── 4 ─────────────────────────────────────────────────────────────────────
-stage "Let the app past the PR rules"
-say "Every ruleset that requires a PR on the release branches needs the app as a bypass actor,"
-say "or its fast-forwards are rejected. These rulesets require PRs:"
-rulesets=()
-while read -r id name; do
-  [[ -n "$id" ]] || continue
-  rulesets+=("$id")
-  note "  - $name ($id)"
-done < <(gh api "repos/$REPO/rulesets" --jq '.[] | select(.target == "branch") | "\(.id) \(.name)"' |
-  while read -r id name; do
-    if gh api "repos/$REPO/rulesets/$id" --jq '[.rules[].type] | index("pull_request")' | grep -qv null; then
-      echo "$id $name"
-    fi
-  done)
-if (( ${#rulesets[@]} )) && confirm "Add app $RELEASE_APP_ID as a bypass actor on all of them?"; then
-  for id in "${rulesets[@]}"; do
+stage_4() {
+  say "Every ruleset that requires a PR on the release branches needs the app as a bypass actor,"
+  say "or its fast-forwards are rejected. These don't have it yet:"
+  local line id name
+  for line in ${RULESETS_TODO[@]+"${RULESETS_TODO[@]}"}; do note "  - ${line#*$'\t'} (${line%%$'\t'*})"; done
+  if ! confirm "Add $RELEASE_APP_SLUG as a bypass actor on them?"; then
+    SKIPPED+=("$RELEASE_APP_SLUG as a bypass actor on $REPO's PR rulesets")
+    return
+  fi
+  for line in "${RULESETS_TODO[@]}"; do
+    id=${line%%$'\t'*} name=${line#*$'\t'}
     gh api "repos/$REPO/rulesets/$id" --jq \
       "{bypass_actors: ([(.bypass_actors // [])[] | {actor_id, actor_type, bypass_mode}
         | select(.actor_type != \"Integration\" or .actor_id != $RELEASE_APP_ID)]
         + [{actor_id: $RELEASE_APP_ID, actor_type: \"Integration\", bypass_mode: \"always\"}])}" |
       gh api -X PUT "repos/$REPO/rulesets/$id" --input - >/dev/null
-    printf '  %s✓%s ruleset %s\n' "$GREEN" "$RESET" "$id"
+    ok "$name"
   done
-else
-  SKIPPED+=("App $RELEASE_APP_ID as bypass actor on $REPO's PR rulesets")
-fi
-pause
+}
 
-# ── 5 ─────────────────────────────────────────────────────────────────────
-stage "Require the promotion guard"
-say "Once the promotion guard runs on PRs, it must be required, or the merge button can"
-say "squash a promotion. Do this after the PR that adds the kit's workflows has merged."
-if gh api "repos/$REPO/contents/.github/workflows/promotion-guard.yml?ref=$INTEGRATION" >/dev/null 2>&1; then
-  id=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Require PR") | .id')
-  if [[ -n "$id" ]] && confirm "Require the 'promotion-guard' check in the 'Require PR' ruleset?"; then
-    gh api "repos/$REPO/rulesets/$id" --jq '{rules: ([.rules[] | select(.type != "required_status_checks")]
-      + [{type: "required_status_checks", parameters: {strict_required_status_checks_policy: false,
-          required_status_checks: [{context: "promotion-guard", integration_id: 15368}]}}])}' |
-      gh api -X PUT "repos/$REPO/rulesets/$id" --input - >/dev/null
-    printf '  %s✓%s promotion-guard is required\n' "$GREEN" "$RESET"
+stage_5() {
+  say "With the promotion guard required, the merge button stays shut on promotion PRs, so it"
+  say "can't squash one. The check is added to the rules already required, not in place of them."
+  if ! confirm "Require the 'promotion-guard' check in ruleset $GUARD_RULESET?"; then
+    SKIPPED+=("Require the promotion-guard check (Settings → Rules)")
+    return
+  fi
+  gh api "repos/$REPO/rulesets/$GUARD_RULESET" --jq '
+    {context: "promotion-guard", integration_id: 15368} as $guard
+    | {rules: (if any(.rules[]; .type == "required_status_checks")
+        then [.rules[] | if .type == "required_status_checks"
+          then .parameters.required_status_checks += [$guard] else . end]
+        else .rules + [{type: "required_status_checks", parameters: {
+          strict_required_status_checks_policy: false, required_status_checks: [$guard]}}] end)}' |
+    gh api -X PUT "repos/$REPO/rulesets/$GUARD_RULESET" --input - >/dev/null
+  ok "promotion-guard is required"
+}
+
+stage_6() {
+  say "A repo whose prereleases went to @main before the kit can drop that tag once @alpha exists."
+  if [[ -z $NPM_PACKAGE ]]; then
+    ask NPM_PACKAGE "npm package name (blank if it isn't published):"
+    remember_repo NPM_PACKAGE "${NPM_PACKAGE:--}"
+    check_6
+    [[ $STATUS == todo ]] || { ok "$DETAIL"; return; }
+  fi
+  if ! confirm "Remove @main from $NPM_PACKAGE?"; then
+    SKIPPED+=("npm dist-tag rm $NPM_PACKAGE main")
+    return
+  fi
+  if ! npm whoami >/dev/null 2>&1; then
+    say "npm isn't logged in on this machine. npm login opens a browser to sign in."
+    confirm "Run npm login now?" && npm login || true
+  fi
+  if npm dist-tag rm "$NPM_PACKAGE" main; then
+    ok "@main removed"
   else
-    SKIPPED+=("Require the promotion-guard check (Settings → Rules → Require PR)")
+    warn "Couldn't remove @main (see npm's error above)."
+    SKIPPED+=("npm login, then npm dist-tag rm $NPM_PACKAGE main")
   fi
-else
-  warn "$INTEGRATION has no promotion-guard workflow yet: merge the kit PR, then run this wizard again."
-  SKIPPED+=("Require the promotion-guard check once the kit's workflows are on $INTEGRATION")
-fi
-pause
+}
 
-# ── 6 ─────────────────────────────────────────────────────────────────────
-stage "Retire a stale dist-tag"
-say "A repo whose prereleases went to @main before the kit can drop that tag once @alpha exists."
-ask NPM_PACKAGE "npm package name (blank to skip):"
-if [[ -n "$NPM_PACKAGE" ]]; then
-  tags=$(npm view "$NPM_PACKAGE" dist-tags --json 2>/dev/null || echo '{}')
-  note "  dist-tags: $(tr -d '\n ' <<<"$tags")"
-  if ! grep -q '"alpha"' <<<"$tags"; then
-    warn "No @alpha yet: wait for the first alpha release on the kit, then run this again."
-    SKIPPED+=("npm dist-tag rm $NPM_PACKAGE main (after the first @alpha)")
-  elif grep -q '"main"' <<<"$tags" && confirm "Remove @main from $NPM_PACKAGE?"; then
-    if ! npm whoami >/dev/null 2>&1; then
-      say "npm isn't logged in on this machine. npm login opens a browser to sign in."
-      confirm "Run npm login now?" && npm login || true
-    fi
-    if npm dist-tag rm "$NPM_PACKAGE" main; then
-      say "@main removed."
-    else
-      warn "Couldn't remove @main (see npm's error above)."
-      SKIPPED+=("npm login, then npm dist-tag rm $NPM_PACKAGE main")
-    fi
+stage_7() {
+  say "The docs should match @latest, so production deploys from stable. A branch deploy of"
+  say "$INTEGRATION can serve as the next version's docs."
+  warn "Production then shows the docs as they were at stable's commit, until the next promotion."
+  local site
+  NETLIFY_SITE=$(repo_saved NETLIFY_SITE)
+  ask NETLIFY_SITE "Netlify project name (blank if the docs aren't on Netlify):"
+  site=$NETLIFY_SITE
+  if [[ -n $site ]]; then
+    remember_repo NETLIFY_SITE "$site"
+    open_url "https://app.netlify.com/projects/$site/configuration/deploys#branches-and-deploy-contexts"
+    step "Branches and deploy contexts → Configure."
+    step "Production branch: stable."
+    step "Branch deploys: Let me add individual branches → $INTEGRATION."
+    step "Save, then Deploys → Trigger deploy, so production rebuilds from stable."
+    note "  The next docs live at https://$INTEGRATION--$site.netlify.app"
+  else
+    note "  Docs deployed by a workflow: change its trigger to push on stable."
   fi
-fi
-pause
+  if confirm "Done?"; then
+    remember_repo DOCS_DONE "${site:+Netlify $site deploys stable}${site:-deployed from stable}"
+  else
+    SKIPPED+=("Deploy $REPO's docs from stable")
+  fi
+}
 
-# ── 7 ─────────────────────────────────────────────────────────────────────
-stage "Docs site"
-say "The docs should match @latest, so production deploys from stable. A branch deploy of"
-say "$INTEGRATION can serve as the next version's docs."
-warn "Production then shows the docs as they were at stable's commit, until the next promotion."
-ask NETLIFY_SITE "Netlify project name (blank if the docs aren't on Netlify):"
-if [[ -n "$NETLIFY_SITE" ]]; then
-  open_url "https://app.netlify.com/projects/$NETLIFY_SITE/configuration/deploys#branches-and-deploy-contexts"
-  step "Branches and deploy contexts → Configure."
-  step "Production branch: stable."
-  step "Branch deploys: Let me add individual branches → $INTEGRATION."
-  step "Save, then Deploys → Trigger deploy, so production rebuilds from stable."
-  note "  The next docs live at https://$INTEGRATION--$NETLIFY_SITE.netlify.app"
-  pause "Press Enter once it's saved."
-else
-  note "  Docs deployed by a workflow: change its trigger to push on stable."
+# ── Run ───────────────────────────────────────────────────────────────────
+
+# checklist prints every stage's state, running each check.
+checklist() {
+  local n mark
+  for ((n = 1; n <= TOTAL_STAGES; n++)); do
+    "check_$n"
+    case $STATUS in
+      done) mark="${GREEN}✓${RESET}" ;;
+      blocked) mark="${DIM}–${RESET}" ;;
+      *) mark="${YELLOW}•${RESET}" ;;
+    esac
+    printf '  %s %s. %s %s(%s)%s\n' "$mark" "$n" "${STAGE_NAMES[$n]}" "$DIM" "$DETAIL" "$RESET"
+  done
+}
+
+(( CHECK_ONLY )) || _clear
+printf '\n%s%s  release-kit setup for %s%s\n\n' "$BOLD" "$BLUE" "$REPO" "$RESET"
+note "Checking what's already set up…"
+printf '\n'
+checklist
+printf '\n'
+(( CHECK_ONLY )) && return 0
+(( REDO )) && note "--redo: every stage runs, including the ones already done."
+note "Stop any time with Ctrl-C. Re-running picks up where you left off."
+pause "Press Enter to continue."
+
+for ((n = 1; n <= TOTAL_STAGES; n++)); do
+  "check_$n"
+  if [[ $STATUS == blocked ]]; then
+    SKIPPED+=("${STAGE_NAMES[$n]}: $DETAIL")
+    continue
+  fi
+  [[ $STATUS == done ]] && (( ! REDO )) && continue
+  _STAGE_INDEX=$((n - 1))
+  stage "${STAGE_NAMES[$n]}"
+  "stage_$n"
   pause
-fi
+done
 
 finish
+checklist
+printf '\n'
 }
 
 run_wizard "$@"; exit
