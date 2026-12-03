@@ -1,0 +1,58 @@
+name: Release notes preview
+description: >-
+  On a promotion PR, keeps one comment with the version and release notes
+  that adding the `promote` label would publish, made by the same code as the
+  real ones. Fails a promotion into stable that releases something without
+  hand-written `## Release notes`; the promote bot waits for it. Run it on
+  pull_request into beta and stable. It checks the repo out itself. The job
+  needs contents read and pull-requests write.
+
+inputs:
+  integration-branch:
+    description: The branch feature PRs merge into.
+    default: main
+  github-token:
+    description: Token to read the other PRs' notes and write the comment with.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Write the preview
+      id: preview
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        BASE_REF: ${{ github.base_ref }}
+        HEAD_REF: ${{ github.head_ref }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_BODY: ${{ github.event.pull_request.body }}
+        RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
+      run: node "$GITHUB_ACTION_PATH/../../release/preview.mjs" >"$RUNNER_TEMP/preview.md"
+
+    # Even when the step above failed for missing notes: the comment says
+    # what to write. Not when it crashed and left nothing to post.
+    - name: Post or update the comment
+      if: always()
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        [[ -s $RUNNER_TEMP/preview.md ]] || exit 0
+        existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+          --jq '.[] | select(.body | startswith("<!-- release-notes-preview -->")) | .id' | head -1)
+        if [[ -n $existing ]]; then
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" \
+            -F body=@"$RUNNER_TEMP/preview.md" >/dev/null
+        else
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/preview.md"
+        fi

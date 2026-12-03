@@ -1,0 +1,53 @@
+name: Sync release branches
+description: >-
+  After a release on stable or beta, brings the released commit down into the
+  branches below it that don't have it yet: a no-op after a promotion, a
+  merge after a hotfix. Run it in its own job, after the release job, in the
+  branch-bot environment. It checks the repo out itself.
+
+inputs:
+  client-id:
+    description: The release app's client ID.
+    required: true
+  private-key:
+    description: The release app's private key.
+    required: true
+  integration-branch:
+    description: The branch feature PRs merge into.
+    default: main
+
+outputs:
+  conflicts:
+    description: Branches the released commit couldn't be merged into without conflicts.
+    value: ${{ steps.sync.outputs.conflicts }}
+  failed:
+    description: Branches that couldn't be synced for another reason.
+    value: ${{ steps.sync.outputs.failed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Get the release app's token
+      id: app
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        repositories: ${{ github.event.repository.name }}
+        permission-contents: write
+        permission-workflows: write
+
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        token: ${{ steps.app.outputs.token }}
+
+    - name: Sync
+      id: sync
+      shell: bash
+      env:
+        RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
+        GIT_AUTHOR_NAME: ${{ steps.app.outputs.app-slug }}[bot]
+        GIT_AUTHOR_EMAIL: ${{ steps.app.outputs.app-slug }}[bot]@users.noreply.github.com
+      run: '"$GITHUB_ACTION_PATH/../../scripts/sync-branches.sh" "$GITHUB_REF_NAME" "$GITHUB_SHA"'

@@ -1,0 +1,24 @@
+name: Promotion guard
+description: >-
+  Fails on any PR whose head is a release branch or a sync/* branch, so the
+  merge button, which can only squash, stays shut on them: the `promote`
+  label lands them instead. Make its job a required check.
+
+inputs:
+  integration-branch:
+    description: The branch feature PRs merge into.
+    default: main
+
+runs:
+  using: composite
+  steps:
+    - name: Check for a promotion
+      shell: bash
+      env:
+        HEAD_REF: ${{ github.head_ref }}
+        INTEGRATION: ${{ inputs.integration-branch }}
+      run: |
+        if [[ $HEAD_REF == "$INTEGRATION" || $HEAD_REF == beta || $HEAD_REF == stable || $HEAD_REF == sync/* ]]; then
+          echo "::error::Merge this PR by adding the \`promote\` label. The merge button would squash it."
+          exit 1
+        fi

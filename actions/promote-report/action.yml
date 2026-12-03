@@ -1,0 +1,30 @@
+name: Report a failed promotion
+description: >-
+  Removes the `promote` label and says on the PR why it wasn't promoted, or
+  that it was but a later step failed. Run it as the promote job's last step
+  with `if: failure() || cancelled()`. The job needs pull-requests write.
+
+inputs:
+  github-token:
+    description: Token to edit and comment on the PR with.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Report on the PR
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        gh pr edit "$PR" --remove-label promote || true
+        if [[ $(gh pr view "$PR" --json state --jq .state) == MERGED ]]; then
+          body="Promoted, but a later step failed: see [the run]($RUN_URL)."
+        else
+          reason=$(cat "$RUNNER_TEMP/bot-error" 2>/dev/null || echo "The run was cancelled or timed out.")
+          body="Couldn't promote this PR. $reason See [the run]($RUN_URL); add the \`promote\` label again to retry."
+        fi
+        gh pr comment "$PR" --body "$body"

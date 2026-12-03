@@ -1,0 +1,93 @@
+name: Promote
+description: >-
+  Lands the labeled promotion or sync PR once its checks pass: a promotion up
+  the ladder is a fast-forward, a sync down fast-forwards or merges. Run it
+  from a `pull_request_target` workflow (so only the base branch's workflow
+  file runs, never the PR's) in the branch-bot environment. It checks the repo
+  out itself and runs only the kit's scripts.
+
+inputs:
+  client-id:
+    description: The release app's client ID.
+    required: true
+  private-key:
+    description: The release app's private key.
+    required: true
+  integration-branch:
+    description: The branch feature PRs merge into.
+    default: main
+  ci-workflow:
+    description: The CI workflow file the promotion must have a passing run of.
+    default: .github/workflows/ci.yml
+  guard-workflow:
+    description: The promotion guard's workflow file, which fails on purpose and is ignored.
+    default: .github/workflows/promotion-guard.yml
+  github-token:
+    description: Token to read the PR and its checks with.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Get the release app's token
+      id: app
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        repositories: ${{ github.event.repository.name }}
+        permission-contents: write
+        permission-workflows: write
+
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        token: ${{ steps.app.outputs.token }}
+
+    - name: Wait for the checks
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        CI_WORKFLOW: ${{ inputs.ci-workflow }}
+        GUARD_WORKFLOW: ${{ inputs.guard-workflow }}
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: '"$GITHUB_ACTION_PATH/../../scripts/wait-for-checks.sh" "$PR" "$HEAD_SHA"'
+
+    - name: Land it
+      shell: bash
+      env:
+        RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
+        GIT_AUTHOR_NAME: ${{ steps.app.outputs.app-slug }}[bot]
+        GIT_AUTHOR_EMAIL: ${{ steps.app.outputs.app-slug }}[bot]@users.noreply.github.com
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+      run: '"$GITHUB_ACTION_PATH/../../scripts/promote.sh" "$HEAD_REF" "$HEAD_SHA" "$BASE_REF" "$PR"'
+
+    # GitHub marks the PR merged a moment after the push. A sync/* branch is
+    # deleted only after that: deleting a PR's head first closes it unmerged.
+    - name: Wait for GitHub to mark the PR merged
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+      run: |
+        for _ in $(seq 24); do
+          state=$(gh pr view "$PR" --json state --jq .state || true)
+          if [[ $state == MERGED ]]; then
+            if [[ $HEAD_REF == sync/* ]]; then
+              git push --quiet origin --delete "$HEAD_REF" ||
+                echo "::warning::Couldn't delete $HEAD_REF. Delete it by hand."
+            fi
+            exit 0
+          fi
+          sleep 5
+        done
+        echo "::warning::$BASE_REF has the commits, but GitHub hasn't marked the PR merged yet."

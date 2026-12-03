@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Writes the kit's caller workflows into a repo, pinned to one kit commit.
+#
+# promote.yml, promotion-guard.yml, pr-checks.yml and release-notes.yml are
+# the kit's and are overwritten: re-run this to update their triggers and
+# permissions. release.yml and the PR template are written only when missing,
+# since each repo edits them (its toolchain and build, its wording).
+#
+# Usage: scaffold.sh <repo dir> [--integration <branch>] [--pkg-root <dir>]
+#                    [--ref <kit commit>]
+# Defaults: --integration main, --pkg-root ., --ref this checkout's HEAD.
+set -euo pipefail
+
+kit=$(cd "$(dirname "$0")/.." && pwd)
+repo=${1:?Usage: scaffold.sh <repo dir> [--integration <branch>] [--pkg-root <dir>] [--ref <kit commit>]}
+shift
+integration=main
+pkg_root=.
+ref=$(git -C "$kit" rev-parse HEAD)
+while (($#)); do
+  case $1 in
+    --integration) integration=$2 ;;
+    --pkg-root) pkg_root=$2 ;;
+    --ref) ref=$(git -C "$kit" rev-parse "$2^{commit}") ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift 2
+done
+version=$(git -C "$kit" describe --tags --exact-match "$ref" 2>/dev/null || echo "${ref:0:7}")
+
+render() { # render <template> <destination>
+  sed -e "s|__KIT_SHA__|$ref|g" -e "s|__KIT_VERSION__|$version|g" \
+    -e "s|__INTEGRATION__|$integration|g" -e "s|__PKG_ROOT__|$pkg_root|g" "$1" >"$2"
+  if grep -q '__[A-Z_]*__' "$2"; then
+    echo "Left a placeholder in $2" >&2
+    exit 1
+  fi
+  echo "Wrote ${2#"$repo"/}"
+}
+
+mkdir -p "$repo/.github/workflows"
+for name in promote promotion-guard pr-checks release-notes; do
+  render "$kit/templates/workflows/$name.yml" "$repo/.github/workflows/$name.yml"
+done
+if [[ -e $repo/.github/workflows/release.yml ]] && grep -q 'release-kit/actions/release@' "$repo/.github/workflows/release.yml"; then
+  # Already on the kit: move its pins to this ref, keep everything else.
+  sed -i.bak -E "s|(klink-ing/release-kit/actions/[a-z-]+)@[0-9a-f]{40}( # .*)?$|\1@$ref # $version|" \
+    "$repo/.github/workflows/release.yml"
+  rm "$repo/.github/workflows/release.yml.bak"
+  echo "Repinned .github/workflows/release.yml"
+else
+  [[ -e $repo/.github/workflows/release.yml ]] && echo "Replacing release.yml, which wasn't on the kit: move its build steps into the marked block."
+  render "$kit/templates/workflows/release.yml" "$repo/.github/workflows/release.yml"
+fi
+if [[ ! -e $repo/.github/pull_request_template.md ]]; then
+  render "$kit/templates/pull_request_template.md" "$repo/.github/pull_request_template.md"
+fi

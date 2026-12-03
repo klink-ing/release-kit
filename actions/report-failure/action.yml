@@ -1,0 +1,38 @@
+name: Report release failures
+description: >-
+  Opens an issue when the release or the sync failed, or comments on the one
+  already open. Run it in a job with `if: failure()` that needs both. The job
+  needs issues write.
+
+inputs:
+  release-result:
+    description: needs.<release job>.result
+    required: true
+  sync-result:
+    description: needs.<sync job>.result
+    default: skipped
+  conflicts:
+    description: The sync's `conflicts` output.
+    default: ""
+  failed:
+    description: The sync's `failed` output.
+    default: ""
+  github-token:
+    description: Token to read and write issues with.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Open or update issues
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        BRANCH: ${{ github.ref_name }}
+        RELEASE: ${{ inputs.release-result }}
+        SYNC: ${{ inputs.sync-result }}
+        CONFLICTS: ${{ inputs.conflicts }}
+        FAILED: ${{ inputs.failed }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: '"$GITHUB_ACTION_PATH/../../scripts/report-failure.sh"'

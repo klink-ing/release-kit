@@ -1,0 +1,23 @@
+name: Check PR title and release note
+description: >-
+  Fails a PR whose title isn't Conventional Commits, or whose `## Release
+  note` is missing where it's needed or too long. Run it on pull_request.
+  Needs no checkout.
+
+inputs:
+  integration-branch:
+    description: The branch feature PRs merge into.
+    default: main
+
+runs:
+  using: composite
+  steps:
+    - name: Check
+      shell: bash
+      env:
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        PR_BODY: ${{ github.event.pull_request.body }}
+        HEAD_REF: ${{ github.head_ref }}
+        BASE_REF: ${{ github.base_ref }}
+        RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
+      run: node "$GITHUB_ACTION_PATH/../../release/check-pr.mjs"
