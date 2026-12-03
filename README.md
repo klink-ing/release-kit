@@ -33,6 +33,8 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 
 ## Setting up a repo
 
+`scripts/setup-wizard.sh <owner/repo> [integration branch]` walks through steps 1 to 3, and the post-merge steps for the guard check and docs site. It remembers the app's IDs, so the second repo skips creating the app.
+
 1. **The release app:** one GitHub App, set to be installable on any account and installed on every repo that uses the kit. Repository permissions: Contents and Workflows read and write (it pushes release branches, and promoted commits can change workflow files); Metadata read. It needs no webhook. Everything else the workflows do uses `GITHUB_TOKEN`.
 2. **The `branch-bot` environment** in each repo: deployment branches limited to the integration branch, `beta` and `stable`; variable `RELEASE_BOT_CLIENT_ID` (the app's client ID); secret `RELEASE_BOT_PRIVATE_KEY` (a private key for the app). Only jobs in this environment can read the key, and only from those branches.
 3. **Rulesets.** "Require PR" covers the integration branch, `beta` and `stable`, with the release app as its only bypass actor. Require the `promotion-guard` check once all three branches have the workflow. Branch-name rulesets need the three release branches exempt.
