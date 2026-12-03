@@ -1,12 +1,16 @@
 name: Promote
 description: >-
-  Lands the labeled promotion or sync PR once its checks pass: a promotion up
-  the ladder is a fast-forward, a sync down fast-forwards or merges. Run it
-  from a `pull_request_target` workflow (so only the base branch's workflow
-  file runs, never the PR's) in the branch-bot environment. It checks the repo
-  out itself and runs only the kit's scripts.
+  Lands a promotion or sync PR once its checks pass: a promotion up the
+  ladder is a fast-forward, a sync down fast-forwards or merges. Run it from a
+  `pull_request_target` workflow (so only the base branch's workflow file
+  runs, never the PR's), or by hand from `workflow_dispatch`, in the
+  branch-bot environment. It checks the repo out itself and runs only the
+  kit's scripts.
 
 inputs:
+  pr:
+    description: The PR's number. Defaults to the PR the event is about.
+    default: ${{ github.event.pull_request.number }}
   client-id:
     description: The release app's client ID.
     required: true
@@ -29,6 +33,16 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Find the PR
+      id: pr
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR: ${{ inputs.pr }}
+      run: '"$GITHUB_ACTION_PATH/../../scripts/find-pr.sh" "$PR"'
+
     - name: Get the release app's token
       id: app
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -52,8 +66,8 @@ runs:
         GH_REPO: ${{ github.repository }}
         CI_WORKFLOW: ${{ inputs.ci-workflow }}
         GUARD_WORKFLOW: ${{ inputs.guard-workflow }}
-        PR: ${{ github.event.pull_request.number }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR: ${{ inputs.pr }}
+        HEAD_SHA: ${{ steps.pr.outputs.head-sha }}
       run: '"$GITHUB_ACTION_PATH/../../scripts/wait-for-checks.sh" "$PR" "$HEAD_SHA"'
 
     - name: Land it
@@ -62,10 +76,10 @@ runs:
         RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
         GIT_AUTHOR_NAME: ${{ steps.app.outputs.app-slug }}[bot]
         GIT_AUTHOR_EMAIL: ${{ steps.app.outputs.app-slug }}[bot]@users.noreply.github.com
-        PR: ${{ github.event.pull_request.number }}
-        HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        PR: ${{ inputs.pr }}
+        HEAD_REF: ${{ steps.pr.outputs.head-ref }}
+        HEAD_SHA: ${{ steps.pr.outputs.head-sha }}
+        BASE_REF: ${{ steps.pr.outputs.base-ref }}
       run: '"$GITHUB_ACTION_PATH/../../scripts/promote.sh" "$HEAD_REF" "$HEAD_SHA" "$BASE_REF" "$PR"'
 
     # GitHub marks the PR merged a moment after the push. A sync/* branch is
@@ -75,9 +89,9 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         GH_REPO: ${{ github.repository }}
-        PR: ${{ github.event.pull_request.number }}
-        HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        PR: ${{ inputs.pr }}
+        HEAD_REF: ${{ steps.pr.outputs.head-ref }}
+        BASE_REF: ${{ steps.pr.outputs.base-ref }}
       run: |
         for _ in $(seq 24); do
           state=$(gh pr view "$PR" --json state --jq .state || true)

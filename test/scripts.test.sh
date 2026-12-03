@@ -199,6 +199,31 @@ commit stable "fix: hot" "hot" hotfile
 sync stable >/dev/null
 check "and syncs stable into master" contains master stable
 
+echo "# finding the PR for a run by hand"
+# A stub gh that prints $PR_JSON for `gh pr view`.
+mkdir -p "$work/bin"
+cat >"$work/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "$PR_JSON"
+STUB
+chmod +x "$work/bin/gh"
+find_pr() { (PATH="$work/bin:$PATH" GITHUB_OUTPUT=/dev/stdout "$scripts/find-pr.sh" 7 2>&1); }
+pr_json() { # pr_json <state> <draft> <cross-repo>
+  echo "{\"state\":\"$1\",\"isDraft\":$2,\"isCrossRepository\":$3,\"headRefName\":\"main\",\"headRefOid\":\"abc\",\"baseRefName\":\"beta\"}"
+}
+
+out=$(PR_JSON=$(pr_json OPEN false false) find_pr)
+check "an open PR gives its head and base" \
+  [ "$out" = $'head-ref=main\nhead-sha=abc\nbase-ref=beta' ]
+out=$(PR_JSON=$(pr_json OPEN false false) EVENT_HEAD_SHA=def find_pr)
+check "the labeled commit wins over the PR's current head" grep -qx "head-sha=def" <<<"$out"
+out=$(PR_JSON=$(pr_json MERGED false false) find_pr)
+check "a merged PR is refused" grep -q "is merged, so there's nothing to promote" <<<"$out"
+out=$(PR_JSON=$(pr_json OPEN true false) find_pr)
+check "a draft is refused" grep -q "is a draft" <<<"$out"
+out=$(PR_JSON=$(pr_json OPEN false true) find_pr)
+check "a fork's PR is refused" grep -q "comes from a fork" <<<"$out"
+
 echo
 echo "$passed passed, $failed failed"
 [[ $failed -eq 0 ]]

@@ -5,6 +5,9 @@ description: >-
   with `if: failure() || cancelled()`. The job needs pull-requests write.
 
 inputs:
+  pr:
+    description: The PR's number. Defaults to the PR the event is about.
+    default: ${{ github.event.pull_request.number }}
   github-token:
     description: Token to edit and comment on the PR with.
     default: ${{ github.token }}
@@ -17,7 +20,7 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         GH_REPO: ${{ github.repository }}
-        PR: ${{ github.event.pull_request.number }}
+        PR: ${{ inputs.pr }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         gh pr edit "$PR" --remove-label promote || true
@@ -25,6 +28,6 @@ runs:
           body="Promoted, but a later step failed: see [the run]($RUN_URL)."
         else
           reason=$(cat "$RUNNER_TEMP/bot-error" 2>/dev/null || echo "The run was cancelled or timed out.")
-          body="Couldn't promote this PR. $reason See [the run]($RUN_URL); add the \`promote\` label again to retry."
+          body="Couldn't promote this PR. $reason See [the run]($RUN_URL); add the \`promote\` label again (or run the Promote workflow by hand) to retry."
         fi
         gh pr comment "$PR" --body "$body"

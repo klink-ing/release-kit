@@ -13,6 +13,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 | `stable` | `x.y.z` to `@latest` | You promote into it, or merge a hotfix into it |
 
 - **Promoting** is a PR from a lower branch into a higher one (integration → beta, integration → stable, or beta → stable) with the `promote` label. Once its checks pass, the bot fast-forwards the higher branch to the PR's head. The release it triggers is tagged on a commit every branch below already has, so the sync that follows has nothing to merge.
+- **A branch that predates the kit** has no `promote.yml`, and the label runs the base branch's copy, so it does nothing there. Run the workflow by hand from the integration branch instead: `gh workflow run promote.yml --ref main -f pr=<number>`.
 - **Skipping beta** is fine: promote the integration branch straight into stable. `beta` stays an ancestor and can be promoted into again later. A repo that never uses beta doesn't need the branch at all.
 - **Hotfixes** are ordinary PRs into `stable` or `beta`. They squash-merge and release straight away. After any release on stable or beta, the release workflow merges the released commit into each branch below that lacks it. Until that sync lands, promotions into the hotfixed branch refuse to fast-forward. A conflicting sync opens an issue explaining how to resolve it on a `sync/*` branch.
 
@@ -23,7 +24,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 | `actions/release` | Runs semantic-release 26 on Node 26 with the kit's config and locked plugins. The repo's own Node stays first on PATH for `pnpm publish` and its lifecycle scripts. |
 | `actions/sync` | After a release on stable or beta, merges or fast-forwards the released commit into the branches below that lack it. |
 | `actions/report-failure` | Opens an issue (or comments on the open one) when a release or sync fails. |
-| `actions/promote` | Waits for the PR's checks, then lands a promotion (fast-forward only) or a sync (fast-forward or merge). |
+| `actions/promote` | Waits for the PR's checks, then lands a promotion (fast-forward only) or a sync (fast-forward or merge). Runs on the `promote` label, or by hand with the PR's number. |
 | `actions/promote-report` | Removes the label and says on the PR why a promotion failed. |
 | `actions/promotion-guard` | Fails on PRs whose head is a release or `sync/*` branch, so the squash-only merge button stays shut on them. |
 | `actions/check-pr` | Checks the PR title (Conventional Commits) and its `## Release note`. |
