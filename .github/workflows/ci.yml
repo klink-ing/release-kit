@@ -30,6 +30,14 @@ jobs:
 
       - name: Scaffold renders every template
         run: |
-          repo=$(mktemp -d)
-          scripts/scaffold.sh "$repo" --integration master --pkg-root package
-          ! grep -rn '__[A-Z_]*__' "$repo/.github"
+          npm=$(mktemp -d) github=$(mktemp -d)
+          scripts/scaffold.sh "$npm" --integration master --pkg-root package
+          scripts/scaffold.sh "$github" --integration master --pkg-root package --registry github
+          # bash -e doesn't stop on a failed `! cmd`, so each absence check exits itself.
+          if grep -rn '__[A-Z_]*__' "$npm/.github" "$github/.github"; then exit 1; fi
+          grep -qx '      id-token: write' "$npm/.github/workflows/release.yml"
+          if grep -n 'packages: write\|registry-token' "$npm/.github/workflows/release.yml"; then exit 1; fi
+          grep -qx '      packages: write' "$github/.github/workflows/release.yml"
+          # [$] keeps Actions from expanding the expression in this script.
+          grep -qx '          registry-token: [$]{{ secrets.GITHUB_TOKEN }}' "$github/.github/workflows/release.yml"
+          if grep -n 'id-token' "$github/.github/workflows/release.yml"; then exit 1; fi
