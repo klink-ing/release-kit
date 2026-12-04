@@ -5,7 +5,7 @@ description: >-
   everything semantic-release starts (pnpm publish and its lifecycle scripts).
   Check out with fetch-depth 0, set up the repo's toolchain and build first.
   The job needs contents, issues and pull-requests write, and id-token write
-  for npm trusted publishing.
+  for npm trusted publishing (or packages write for GitHub Packages).
 
 inputs:
   github-token:
@@ -22,6 +22,13 @@ inputs:
       The release tags' format: a prefix, then `${version}`. Give a fork that
       holds another project's `v*` tags a prefix of its own.
     default: v${version}
+  registry-token:
+    description: >-
+      A token to publish with, for a registry without trusted publishing. For
+      GitHub Packages, pass the job's GITHUB_TOKEN and give the job packages
+      write. The registry comes from the package's `publishConfig.registry`.
+      Leave it out to publish to npm through trusted publishing.
+    default: ""
   node-version:
     description: The Node version semantic-release runs on (it needs 26.13 or later).
     default: "26"
@@ -67,6 +74,7 @@ runs:
       env:
         NODE_DIR: ${{ steps.release-node.outputs.dir }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        NPM_TOKEN: ${{ inputs.registry-token }}
         RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
         RELEASE_PKG_ROOT: ${{ inputs.pkg-root }}
         RELEASE_TAG_FORMAT: ${{ inputs.tag-format }}
@@ -75,6 +83,14 @@ runs:
         if ! command -v pnpm >/dev/null; then
           echo "::error::pnpm isn't on PATH. Set up the repo's toolchain (setup-vp, or pnpm/action-setup) before this step: the package is published with pnpm."
           exit 1
+        fi
+        if [[ -n $NPM_TOKEN && -z ${NPM_CONFIG_USERCONFIG:-} ]]; then
+          # The publish plugin writes the token as `${NPM_TOKEN}` to the
+          # project's .npmrc unless a user config exists, and pnpm 12 doesn't
+          # send a token written that way from the project's .npmrc. It does
+          # from a user config, which pnpm publish inherits through the env.
+          export NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/release-kit.npmrc
+          : >"$NPM_CONFIG_USERCONFIG"
         fi
         if compgen -G "release.config.*" >/dev/null || compgen -G ".releaserc*" >/dev/null; then
           echo "::warning::This repo has its own semantic-release config, which is merged over the kit's. Delete it unless you mean to."

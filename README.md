@@ -40,7 +40,11 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 2. **The `branch-bot` environment** in each repo: deployment branches limited to the integration branch, `beta` and `stable`; variable `RELEASE_BOT_CLIENT_ID` (the app's client ID); secret `RELEASE_BOT_PRIVATE_KEY` (a private key for the app). Only jobs in this environment can read the key, and only from those branches.
 3. **Rulesets.** "Require PR" covers the integration branch, `beta` and `stable`, with the release app as its only bypass actor. Require the `promotion-guard` check once all three branches have the workflow. Branch-name rulesets need the three release branches exempt.
 4. **Repo settings:** squash merging only (no merge commits or rebase), auto-merge on.
-5. **npm trusted publishing:** the package's trusted publisher is the repo's own `.github/workflows/release.yml`. npm checks the calling workflow's file name, which stays the same when the publish runs in a kit action.
+5. **Publishing.** On npm, the package's trusted publisher is the repo's own `.github/workflows/release.yml`. npm checks the calling workflow's file name, which stays the same when the publish runs in a kit action. To publish to GitHub Packages instead:
+   - Scaffold with `--registry github`. `release.yml` then gives the job `packages: write` in place of `id-token: write`, and passes the job's `GITHUB_TOKEN` to the release action as `registry-token`.
+   - Set `publishConfig.registry` to `https://npm.pkg.github.com` in the package's `package.json`. The package's scope must be the repo owner's name.
+   - If the package was first published from outside this repo's workflows (by hand, with a personal token), open the package's settings on GitHub, and under "Manage Actions access" give this repo the Write role. Without it, the job's token can't publish new versions.
+   - Anyone installing from GitHub Packages needs a token with `read:packages`, even for a public package.
 6. **The workflows.** From a kit checkout:
 
    ```sh
@@ -54,6 +58,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
    - `--ci-workflow <path>`: the CI workflow the promote bot waits for (default `.github/workflows/ci.yml`).
    - `--tag-format <format>`: the release tags, a prefix followed by `${version}` (default `v${version}`). A repo that already holds another project's `v*` tags, like a fork, needs a prefix of its own, or semantic-release reads those tags as its own releases. Only a newly written `release.yml` gets it; on a repo already on the kit, set `tag-format` in `release.yml` by hand.
    - `--version-policy follow-upstream`: see [Following an upstream's versions](#following-an-upstreams-versions).
+   - `--registry github`: publish to GitHub Packages (step 5). Like `--tag-format`, it only changes a newly written `release.yml`.
 7. **Dependabot** bumps the pins when the repo has a `github-actions` entry, and updates the `# vX.Y.Z` comment beside each one. Group the kit's actions so they move together:
 
    ```yaml
