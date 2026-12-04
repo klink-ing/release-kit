@@ -72,3 +72,22 @@ export function isBotMerged(headRef, integration = integrationBranch()) {
 export function isHotfixTarget(baseRef) {
   return baseRef === STABLE || baseRef === BETA;
 }
+
+/**
+ * How a repo's versions move. `semver` (the default): every PR's title type
+ * decides. `follow-upstream`: the package ports another project and keeps its
+ * major.minor, owning only the patch (the way `@types/*` packages do), so
+ * minor and major releases come only from `sync/*` PRs, which bring an
+ * upstream release in. Read from RELEASE_VERSION_POLICY.
+ */
+export const VERSION_POLICIES = ["semver", "follow-upstream"];
+
+export function versionPolicy(env = process.env) {
+  const policy = env.RELEASE_VERSION_POLICY || "semver";
+  if (!VERSION_POLICIES.includes(policy)) {
+    throw new Error(
+      `RELEASE_VERSION_POLICY must be one of ${VERSION_POLICIES.join(", ")}; got "${policy}".`,
+    );
+  }
+  return policy;
+}

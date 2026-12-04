@@ -59,6 +59,7 @@ jobs:
           client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
           integration-branch: __INTEGRATION__
+          ci-workflow: __CI_WORKFLOW__
 
       - name: Report on the PR
         if: failure() || cancelled()

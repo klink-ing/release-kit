@@ -2,8 +2,9 @@
  * Fails a PR whose title isn't Conventional Commits, or whose release note is
  * missing or too long. Run by the check-pr action. See checkTitle and
  * checkReleaseNote in release-note.mjs for the rules. Reads PR_TITLE, PR_BODY,
- * HEAD_REF, BASE_REF and RELEASE_INTEGRATION_BRANCH.
+ * HEAD_REF, BASE_REF, RELEASE_INTEGRATION_BRANCH and RELEASE_VERSION_POLICY.
  */
+import { versionPolicy } from "./branches.mjs";
 import { checkReleaseNote, checkTitle } from "./release-note.mjs";
 
 const pr = {
@@ -14,7 +15,7 @@ const pr = {
 };
 
 const problems = [
-  ["PR title", checkTitle(pr.title)],
+  ["PR title", checkTitle(pr.title, { headRef: pr.headRef, policy: versionPolicy() })],
   ["Release note", checkReleaseNote(pr)],
 ].filter(([, problem]) => problem);
 

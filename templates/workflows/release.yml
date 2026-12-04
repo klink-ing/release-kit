@@ -46,6 +46,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           integration-branch: __INTEGRATION__
           pkg-root: __PKG_ROOT__
+          tag-format: __TAG_FORMAT__
 
   sync:
     name: Sync release branches

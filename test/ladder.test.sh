@@ -51,7 +51,7 @@ release() {
     git fetch --quiet origin
     git switch --quiet -C "$1" "origin/$1"
     env -i HOME="$HOME" PATH="$PATH" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" GIT_CONFIG_NOSYSTEM=1 \
-      RELEASE_INTEGRATION_BRANCH=main \
+      RELEASE_INTEGRATION_BRANCH=main ${TAG_FORMAT:+RELEASE_TAG_FORMAT="$TAG_FORMAT"} \
       node "$kit/node_modules/semantic-release/bin/semantic-release.js" \
       --no-ci --extends "$kit/test/ladder.config.mjs" --repository-url "file://$origin" \
       >"$work/last.log" 2>&1 || { echo "semantic-release failed on $1:"; cat "$work/last.log"; }
@@ -145,6 +145,57 @@ expect_tag "stable, fast-forwarded to main, releases the next minor" v1.2.0
 commit main "feat!: six"
 release main
 expect_tag "a breaking change on main starts the next major's alphas" v2.0.0-alpha.1
+
+echo "# a fork that follows upstream's versions under its own tag prefix"
+# The fork holds upstream's v* tags. Its package mirrors upstream's
+# major.minor and owns the patch, tagged solid-v*. A seed tag marks the
+# version before the first one it publishes.
+origin=$work/fork.git
+dev=$work/fork
+git init --quiet --bare "$origin"
+git clone --quiet "$origin" "$dev" 2>/dev/null
+(
+  cd "$dev"
+  git switch --quiet -c main
+  echo upstream >file
+  git add file
+  git commit --quiet -m "[core] Upstream work"
+  git tag v1.7.0
+  git commit --quiet --allow-empty -m "[core] More upstream work"
+  git tag v1.9.0
+  git tag solid-v1.8.0
+  git push --quiet origin main main:stable --tags
+)
+export TAG_FORMAT='solid-v${version}'
+commit main "feat: port upstream 1.9"
+release main
+expect_tag "the port's first feat is upstream's minor, as an alpha" solid-v1.9.0-alpha.1
+commit main "fix: a Solid-only fix"
+release main
+expect_tag "a fix is the next alpha" solid-v1.9.0-alpha.2
+ff main stable
+release stable
+expect_tag "promoting releases upstream's minor" solid-v1.9.0
+commit main "fix: another Solid-only fix"
+release main
+expect_tag "a fix after it is the port's own patch" solid-v1.9.1-alpha.1
+ff main stable
+release stable
+expect_tag "and releases as that patch" solid-v1.9.1
+commit main "feat: sync upstream 1.10.0"
+release main
+expect_tag "a sync of upstream's next minor starts its alphas" solid-v1.10.0-alpha.1
+ff main stable
+release stable
+expect_tag "and releases upstream's minor" solid-v1.10.0
+if git -C "$origin" tag | grep -qx 'v1.10.0\|v1.9.1\|v2.0.0'; then
+  echo "not ok - the release made a v* tag: $(git -C "$origin" tag | tr '\n' ' ')"
+  failed=$((failed + 1))
+else
+  echo "ok - upstream's v* tags are left alone"
+  passed=$((passed + 1))
+fi
+unset TAG_FORMAT
 
 echo
 echo "$passed passed, $failed failed"

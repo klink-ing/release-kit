@@ -7,6 +7,7 @@ import {
   isStablePromotion,
   isSync,
   ladder,
+  versionPolicy,
 } from "./branches.mjs";
 import {
   checkReleaseNote,
@@ -18,6 +19,7 @@ import {
 } from "./release-note.mjs";
 import { generateSections, pickPromotion, renderNotes, repoSlug } from "./notes.mjs";
 import { nextVersion, previewComment } from "./preview.mjs";
+import { formatTag, stableTagPatterns, tagFormat, tagPrefix, versionOf } from "./tags.mjs";
 
 const body = (note) =>
   `## Summary\n\nLots of detail.\n\n## Release note\n\n${note}\n\n## Test plan\n\n- [x] ran it`;
@@ -172,6 +174,63 @@ describe("checkTitle", () => {
     for (const title of ["refactor: x", "build: x", "feat!(a): x", "feat:x", "Feat: x", "x"]) {
       assert.match(checkTitle(title), /must be `type\(scope\): description`/, title);
     }
+  });
+});
+
+describe("checkTitle under follow-upstream", () => {
+  const check = (title, headRef = "claude/x") => checkTitle(title, { headRef, policy: "follow-upstream" });
+  it("takes patch-level and non-releasing types from any branch", () => {
+    for (const title of ["fix: x", "perf(menu): x", "chore: x", "docs: x"]) {
+      assert.equal(check(title), null, title);
+    }
+  });
+  it("refuses feat and breaking changes outside sync/* PRs", () => {
+    assert.match(check("feat: x"), /minor versions follow the upstream project/);
+    assert.match(check("feat(menu): x"), /minor versions follow the upstream project/);
+    assert.match(check("fix!: x"), /major versions follow the upstream project/);
+    assert.match(check("feat!: x", "stable"), /major versions follow the upstream project/);
+  });
+  it("takes feat and breaking changes on sync/* PRs", () => {
+    assert.equal(check("feat: sync upstream 1.10.0", "sync/upstream-1.10.0"), null);
+    assert.equal(check("feat!: sync upstream 2.0.0", "sync/upstream-2.0.0"), null);
+  });
+  it("still checks the format first", () => {
+    assert.match(check("refactor: x"), /must be `type\(scope\): description`/);
+  });
+  it("leaves semver repos alone", () => {
+    assert.equal(checkTitle("feat: x", { headRef: "claude/x", policy: "semver" }), null);
+  });
+});
+
+describe("versionPolicy", () => {
+  it("defaults to semver and refuses unknown policies", () => {
+    assert.equal(versionPolicy({}), "semver");
+    assert.equal(versionPolicy({ RELEASE_VERSION_POLICY: "follow-upstream" }), "follow-upstream");
+    assert.throws(() => versionPolicy({ RELEASE_VERSION_POLICY: "calver" }), /must be one of/);
+  });
+});
+
+describe("tags", () => {
+  const solid = "solid-v${version}";
+  it("defaults to v${version}", () => {
+    assert.equal(tagFormat({}), "v${version}");
+    assert.equal(tagPrefix("v${version}"), "v");
+  });
+  it("takes a prefix and refuses anything else", () => {
+    assert.equal(tagFormat({ RELEASE_TAG_FORMAT: solid }), solid);
+    for (const format of ["${version}-solid", "v${version}${version}", "release", "v*${version}"]) {
+      assert.throws(() => tagFormat({ RELEASE_TAG_FORMAT: format }), /RELEASE_TAG_FORMAT/, format);
+    }
+  });
+  it("formats and reads tags in the format only", () => {
+    assert.equal(formatTag("1.9.1", solid), "solid-v1.9.1");
+    assert.equal(versionOf("solid-v1.9.1", solid), "1.9.1");
+    assert.equal(versionOf("solid-v1.10.0-alpha.2", solid), "1.10.0-alpha.2");
+    assert.equal(versionOf("v1.7.0", solid), null);
+    assert.equal(versionOf("solid-vnext", solid), null);
+  });
+  it("matches stable tags with the prefix, even one containing a dash", () => {
+    assert.deepEqual(stableTagPatterns(solid), ["--match=solid-v[0-9]*", "--exclude=solid-v*-*"]);
   });
 });
 
@@ -479,6 +538,12 @@ describe("nextVersion", () => {
     assert.equal(nextVersion("v0.10.3", commits("fix: y", "Merge stable into main")), "0.10.4");
     assert.equal(nextVersion("v0.10.0", commits("feat: y", "fix!: z")), "1.0.0");
     assert.equal(nextVersion("v0.10.0", commits("chore: x", "Merge stable into main")), null);
+  });
+  it("reads tags in the repo's format", () => {
+    const solid = "solid-v${version}";
+    assert.equal(nextVersion("solid-v1.9.0", commits("fix: y"), solid), "1.9.1");
+    assert.equal(nextVersion("solid-v1.9.3", commits("feat: sync"), solid), "1.10.0");
+    assert.throws(() => nextVersion("v1.7.0", commits("fix: y"), solid), /isn't a release tag/);
   });
   it("makes the first release 1.0.0, as semantic-release does", () => {
     assert.equal(nextVersion(null, commits("fix: y")), "1.0.0");

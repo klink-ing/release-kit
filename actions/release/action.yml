@@ -17,6 +17,11 @@ inputs:
   pkg-root:
     description: The published package's directory, relative to the repo root.
     default: .
+  tag-format:
+    description: >-
+      The release tags' format: a prefix, then `${version}`. Give a fork that
+      holds another project's `v*` tags a prefix of its own.
+    default: v${version}
   node-version:
     description: The Node version semantic-release runs on (it needs 26.13 or later).
     default: "26"
@@ -64,6 +69,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
         RELEASE_PKG_ROOT: ${{ inputs.pkg-root }}
+        RELEASE_TAG_FORMAT: ${{ inputs.tag-format }}
       run: |
         kit=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)
         if ! command -v pnpm >/dev/null; then

@@ -26,3 +26,4 @@ jobs:
         uses: klink-ing/release-kit/actions/notes-preview@__KIT_SHA__ # __KIT_VERSION__
         with:
           integration-branch: __INTEGRATION__
+          tag-format: __TAG_FORMAT__

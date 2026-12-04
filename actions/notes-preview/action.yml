@@ -11,6 +11,11 @@ inputs:
   integration-branch:
     description: The branch feature PRs merge into.
     default: main
+  tag-format:
+    description: >-
+      The release tags' format: a prefix, then `${version}`. Give a fork that
+      holds another project's `v*` tags a prefix of its own.
+    default: v${version}
   github-token:
     description: Token to read the other PRs' notes and write the comment with.
     default: ${{ github.token }}
@@ -36,6 +41,7 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_BODY: ${{ github.event.pull_request.body }}
         RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
+        RELEASE_TAG_FORMAT: ${{ inputs.tag-format }}
       run: node "$GITHUB_ACTION_PATH/../../release/preview.mjs" >"$RUNNER_TEMP/preview.md"
 
     # Even when the step above failed for missing notes: the comment says
