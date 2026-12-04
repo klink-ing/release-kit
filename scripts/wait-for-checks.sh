@@ -42,8 +42,18 @@ while :; do
     if [[ $state != OPEN ]]; then
       fail "The PR is $(tr "[:upper:]" "[:lower:]" <<<"$state"), so there's nothing to promote."
     fi
-    if [[ $current != "$sha" ]]; then
-      fail "New commits were pushed after the label was added. Add it again once their checks pass."
+    # A head that moved on still promotes the labeled commit (see
+    # promote.sh), so keep waiting on its checks. One that no longer
+    # contains it was rewritten.
+    if [[ $current != "$sha" && $current != "${moved_to:-}" ]]; then
+      # If GitHub can't be asked, the next poll asks again.
+      if status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$current?per_page=1" --jq .status); then
+        if [[ $status != ahead ]]; then
+          fail "The PR's head was rewritten after the label was added, so the labeled commit is no longer on it. Add the label again once the new head's checks pass."
+        fi
+        moved_to=$current
+        echo "The PR's head has moved on since the label was added. Still promoting the labeled commit, $sha."
+      fi
     fi
 
     verdict=$(tail -n +2 <<<"$out" | awk -F '\t' -v ci="$ci" -v guard="$guard" '

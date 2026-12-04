@@ -71,6 +71,7 @@ runs:
       run: '"$GITHUB_ACTION_PATH/../../scripts/wait-for-checks.sh" "$PR" "$HEAD_SHA"'
 
     - name: Land it
+      id: land
       shell: bash
       env:
         RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
@@ -85,6 +86,7 @@ runs:
     # GitHub marks the PR merged a moment after the push. A sync/* branch is
     # deleted only after that: deleting a PR's head first closes it unmerged.
     - name: Wait for GitHub to mark the PR merged
+      if: steps.land.outputs.moved-on != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -105,3 +107,20 @@ runs:
           sleep 5
         done
         echo "::warning::$BASE_REF has the commits, but GitHub hasn't marked the PR merged yet."
+
+    # When the head moved on after the label was added, only the labeled
+    # commit landed, and GitHub never marks the PR merged. Close it, so a later
+    # promotion of the newer commits gets a PR (and stable release notes) of
+    # its own. The label stays: the stable release finds its notes by it.
+    - name: Close the PR
+      if: steps.land.outputs.moved-on == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        PR: ${{ inputs.pr }}
+        HEAD_REF: ${{ steps.pr.outputs.head-ref }}
+        HEAD_SHA: ${{ steps.pr.outputs.head-sha }}
+        BASE_REF: ${{ steps.pr.outputs.base-ref }}
+      run: |
+        gh pr close "$PR" --comment "Promoted: \`$BASE_REF\` is now at $HEAD_SHA, the commit \`$HEAD_REF\` was on when the label was added. \`$HEAD_REF\` has moved on since, so its newer commits aren't in \`$BASE_REF\`; open another promotion for them."

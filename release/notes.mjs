@@ -17,6 +17,9 @@
  * merges.
  */
 import { BETA, STABLE, integrationBranch } from "./branches.mjs";
+
+/** The label that lands a promotion; see actions/promote. */
+const PROMOTE_LABEL = "promote";
 import {
   SECTIONS,
   extractReleaseNote,
@@ -44,19 +47,29 @@ async function getJson(path, token) {
 
 /**
  * The promotion PR whose fast-forward made a stable release of `sha`, from a
- * list of PRs into stable (as GitHub's API lists them): the one whose head is
- * the integration branch or beta and whose head commit is `sha`. A promotion
- * leaves no merge commit, so this is how the release finds its PR. A hotfix
- * matches none.
+ * list of PRs into stable, newest first (as GitHub's API lists them): the
+ * first whose head is the integration branch or beta and whose head commit is
+ * `sha`. A promotion leaves no merge commit, so this is how the release finds
+ * its PR. A hotfix matches none.
+ *
+ * When the head moved on after the `promote` label was added, the bot lands
+ * the labeled commit, which is then behind the PR's head. So a PR with the
+ * label whose head contains `sha` (`contains(sha, headSha)`, which asks
+ * GitHub) matches too.
  */
-export function pickPromotion(pulls, sha, integration = integrationBranch()) {
-  const pr = pulls.find(
-    (pull) =>
-      pull.base?.ref === STABLE &&
-      [integration, BETA].includes(pull.head?.ref) &&
-      pull.head?.sha === sha,
-  );
-  return pr ? pr.number : null;
+export async function pickPromotion(
+  pulls,
+  sha,
+  integration = integrationBranch(),
+  contains = async () => false,
+) {
+  for (const pull of pulls) {
+    if (pull.base?.ref !== STABLE || ![integration, BETA].includes(pull.head?.ref)) continue;
+    if (pull.head?.sha === sha) return pull.number;
+    const labeled = (pull.labels ?? []).some((label) => label.name === PROMOTE_LABEL);
+    if (labeled && (await contains(sha, pull.head?.sha))) return pull.number;
+  }
+  return null;
 }
 
 /**
@@ -73,7 +86,10 @@ export function promotionFinder({ slug, token, integration, logger = console }) 
         `repos/${slug}/pulls?state=all&base=${STABLE}&sort=updated&direction=desc&per_page=30`,
         token,
       );
-      return pickPromotion(pulls, sha, integration);
+      const contains = async (commit, head) =>
+        (await getJson(`repos/${slug}/compare/${commit}...${head}?per_page=1`, token)).status ===
+        "ahead";
+      return await pickPromotion(pulls, sha, integration, contains);
     } catch (error) {
       logger.warn(`Couldn't look up the promotion PR for ${sha}: ${error.message}`);
       return null;

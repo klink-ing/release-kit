@@ -362,26 +362,38 @@ describe("renderNotes", () => {
 });
 
 describe("pickPromotion", () => {
-  const pull = (number, head, sha, base = "stable") => ({
+  const pull = (number, head, sha, base = "stable", labels = ["promote"]) => ({
     number,
     base: { ref: base },
     head: { ref: head, sha },
+    labels: labels.map((name) => ({ name })),
   });
-  it("finds the PR into stable from the integration branch or beta whose head is the released commit", () => {
+  it("finds the PR into stable from the integration branch or beta whose head is the released commit", async () => {
     const pulls = [
       pull(7, "fix/x", "aaa"),
       pull(8, "main", "bbb", "beta"),
       pull(9, "main", "ccc"),
       pull(10, "beta", "ddd"),
     ];
-    assert.equal(pickPromotion(pulls, "ccc", "main"), 9);
-    assert.equal(pickPromotion(pulls, "ddd", "main"), 10);
+    assert.equal(await pickPromotion(pulls, "ccc", "main"), 9);
+    assert.equal(await pickPromotion(pulls, "ddd", "main"), 10);
   });
-  it("finds none for a hotfix, a promotion into beta, or another integration branch", () => {
+  it("finds none for a hotfix, a promotion into beta, or another integration branch", async () => {
     const pulls = [pull(7, "fix/x", "aaa"), pull(8, "main", "bbb", "beta"), pull(9, "main", "ccc")];
-    assert.equal(pickPromotion(pulls, "aaa", "main"), null);
-    assert.equal(pickPromotion(pulls, "bbb", "main"), null);
-    assert.equal(pickPromotion(pulls, "ccc", "master"), null);
+    assert.equal(await pickPromotion(pulls, "aaa", "main"), null);
+    assert.equal(await pickPromotion(pulls, "bbb", "main"), null);
+    assert.equal(await pickPromotion(pulls, "ccc", "master"), null);
+  });
+  it("finds a labeled PR whose head moved on past the released commit", async () => {
+    const asked = [];
+    const contains = async (sha, head) => {
+      asked.push(head);
+      return sha === "ccc" && head === "eee";
+    };
+    const pulls = [pull(11, "main", "fff", "stable", []), pull(9, "main", "eee"), pull(8, "main", "ccc")];
+    assert.equal(await pickPromotion(pulls, "ccc", "main", contains), 9);
+    assert.deepEqual(asked, ["eee"], "an unlabeled PR isn't asked about");
+    assert.equal(await pickPromotion(pulls, "zzz", "main", contains), null);
   });
 });
 

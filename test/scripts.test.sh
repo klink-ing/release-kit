@@ -182,12 +182,30 @@ for pair in "fix/x stable" "main main" "stable stable"; do
   check "$head → $base is refused" grep -q "isn't a promotion" <<<"$out"
 done
 
+echo "# a head that moves after the label is added"
 fresh
 commit main "feat: one"
 sha=$(tip main)
 commit main "feat: two"
+out=$(cd "$work/clone" && GITHUB_OUTPUT=$work/output "$scripts/promote.sh" main "$sha" stable 1 2>&1)
+check "a head that moved on lands the labeled commit" [ "$(tip stable)" = "$sha" ]
+check "and says the newer commits aren't included" grep -q "newer ones aren't included" <<<"$out"
+check "and tells the action, which closes the PR" grep -qx "moved-on=true" "$work/output"
+
+fresh
+commit main "feat: one"
+rm -f "$work/output"
+GITHUB_OUTPUT=$work/output promote main stable >/dev/null
+check "a head that didn't move tells the action so" grep -qx "moved-on=false" "$work/output"
+
+fresh
+commit main "feat: one"
+sha=$(tip main)
+(cd "$work/dev" && git push --quiet -f origin "$(tip stable):refs/heads/main")
+commit main "feat: other"
 out=$(cd "$work/clone" && "$scripts/promote.sh" main "$sha" stable 1 2>&1)
-check "a head that moved after labeling is refused" grep -q "has moved since the label" <<<"$out"
+check "a head rewritten after labeling is refused" grep -q "was rewritten after the label" <<<"$out"
+check "and stable doesn't move" [ "$(tip stable)" != "$sha" ]
 
 echo "# another integration branch"
 fresh master

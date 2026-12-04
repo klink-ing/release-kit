@@ -18,7 +18,7 @@ Three packages release with semantic-release and need the same thing: prerelease
 
 **One ladder in every repo:** the integration branch (`main`, or `master` in base-ui-solid) publishes `@alpha`, `beta` publishes `@beta`, `stable` publishes `@latest`. Feature PRs go into the integration branch.
 
-**Promotions fast-forward.** A promotion PR (up the ladder, beta optional) is landed by the `promote` label, and the bot pushes the PR's head to the target. The target is then exactly the commit that was tested. Its release tag sits on a commit every lower branch already has, so the sync after a normal promotion is a no-op.
+**Promotions fast-forward.** A promotion PR (up the ladder, beta optional) is landed by the `promote` label, and the bot pushes the PR's head, as it was when the label was added, to the target. The target is then exactly the commit that was tested. If the head moves on while the bot waits for checks, the labeled commit still lands, and the bot closes the PR: GitHub won't mark it merged, and the newer commits get a promotion (and stable notes) of their own. Its release tag sits on a commit every lower branch already has, so the sync after a normal promotion is a no-op.
 
 **Hotfixes are the exception path.** A PR straight into `stable` or `beta` releases immediately. After every release on those branches, the sync merges the released commit into each lower branch that lacks it. That is squircle's sync, now doing work only after a hotfix. Promotions refuse to fast-forward while a sync is pending.
 
