@@ -38,5 +38,6 @@ jobs:
           grep -qx '      id-token: write' "$npm/.github/workflows/release.yml"
           if grep -n 'packages: write\|registry-token' "$npm/.github/workflows/release.yml"; then exit 1; fi
           grep -qx '      packages: write' "$github/.github/workflows/release.yml"
-          grep -qx '          registry-token: ${{ secrets.GITHUB_TOKEN }}' "$github/.github/workflows/release.yml"
+          # [$] keeps Actions from expanding the expression in this script.
+          grep -qx '          registry-token: [$]{{ secrets.GITHUB_TOKEN }}' "$github/.github/workflows/release.yml"
           if grep -n 'id-token' "$github/.github/workflows/release.yml"; then exit 1; fi
