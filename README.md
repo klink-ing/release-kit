@@ -48,6 +48,12 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
    ```
 
    It writes `promote.yml`, `promotion-guard.yml`, `pr-checks.yml` and `release-notes.yml`, which belong to the kit and are overwritten each time. If `release.yml` and `.github/pull_request_template.md` are missing, it writes them too. Fill in the marked toolchain-and-build block in `release.yml`; on later runs the scaffold only repins it. CI must run on PRs into all three release branches, because the promote bot waits for it.
+
+   Other options:
+
+   - `--ci-workflow <path>`: the CI workflow the promote bot waits for (default `.github/workflows/ci.yml`).
+   - `--tag-format <format>`: the release tags, a prefix followed by `${version}` (default `v${version}`). A repo that already holds another project's `v*` tags, like a fork, needs a prefix of its own, or semantic-release reads those tags as its own releases. Only a newly written `release.yml` gets it; on a repo already on the kit, set `tag-format` in `release.yml` by hand.
+   - `--version-policy follow-upstream`: see [Following an upstream's versions](#following-an-upstreams-versions).
 7. **Dependabot** bumps the pins when the repo has a `github-actions` entry, and updates the `# vX.Y.Z` comment beside each one. Group the kit's actions so they move together:
 
    ```yaml
@@ -72,7 +78,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 
 ## Writing PRs and release notes
 
-Copy this section into each repo's agent docs (`AGENTS.md` or `CLAUDE.md`) and replace `main` if the integration branch is named differently. It's the source those copies come from.
+Copy this section into each repo's agent docs (`AGENTS.md` or `CLAUDE.md`). Replace `main` if the integration branch is named differently, and the `v` in the `git describe` command if the repo's tag format has another prefix. It's the source those copies come from.
 
 <!-- agent-rules:start -->
 ### Pull requests
@@ -108,7 +114,7 @@ Notes are read from PR descriptions when the release is made, so they can still 
 Write them against the last stable release, not the last alpha or beta: someone upgrading from it never saw the prereleases in between.
 
 ```sh
-git describe --tags --abbrev=0 --exclude='*-*' origin/stable
+git describe --tags --abbrev=0 --match='v[0-9]*' --exclude='v*-*' origin/stable
 ```
 
 - Cover what's new or different since that release: one entry per change a user would notice, however many PRs it took.
@@ -117,6 +123,25 @@ git describe --tags --abbrev=0 --exclude='*-*' origin/stable
 - The section ends at the next `##` heading or a `---` line, so put anything else, like a footer, after one.
 - The PR's "Release notes preview" comment shows the version, warns when it's a major, lists every change since the last stable release to write from, and shows the notes exactly as they'll be published.
 <!-- agent-rules:end -->
+
+## Following an upstream's versions
+
+A package that ports another project, like a framework port of a UI library, can keep the upstream's major.minor and own only the patch, the way `@types/*` packages do. `1.9.x` then means "the port of upstream 1.9": the first release after syncing upstream 1.9.0 is `1.9.0`, and the port's own fixes are `1.9.1`, `1.9.2` and so on. Users on `^1.9.0` get every fix, and no version collides with one upstream will publish. The patch numbers don't match upstream's.
+
+Set it up with `--version-policy follow-upstream` (the `version-policy` input of `check-pr`). Then:
+
+- **Only `sync/*` PRs release minors and majors.** The title check refuses `feat` and `!` on any other PR. The port's own changes are `fix` or `perf` (a patch), or a type that doesn't release.
+- **A sync brings in one upstream minor at a time,** on a `sync/upstream-<version>` branch, landed with the `promote` label so the upstream merge commit is kept. semantic-release reads the commits it brings in, so make the sync's own commit `feat: sync upstream <version>` (or `feat!:` for an upstream major). Upstream commits that aren't Conventional Commits release nothing. Check that upstream's commits contain no `BREAKING CHANGE:` footer, which would make the sync a major. semantic-release can only move one minor at a time, so skipping an upstream minor needs a tag set by hand.
+- **The first release:** tag the commit before it with the version below the one to publish, in the repo's tag format, and push the tag. For a port of upstream 1.9: `git tag solid-v1.8.0 <commit> && git push origin solid-v1.8.0`. The next `feat` releases `1.9.0-alpha.1`, and promoting it releases `1.9.0`.
+- **Tags:** a fork holds upstream's `v*` tags, so give the port a tag format of its own (`--tag-format 'solid-v${version}'`).
+
+Add these rules to the repo's agent docs next to the ones below:
+
+```md
+### Versions follow upstream
+
+This package keeps upstream's major.minor and owns the patch. Never title a PR `feat` or add `!`: the title check refuses both, except on `sync/*` PRs. Use `fix` or `perf` for a change that should release, or `chore`, `docs`, `test`, `ci` or `style` for one that shouldn't. An upstream sync goes on a `sync/upstream-<version>` branch, one upstream minor at a time, with a `feat: sync upstream <version>` commit, and lands with the `promote` label.
+```
 
 ## Running the kit's tests
 

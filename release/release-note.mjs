@@ -149,9 +149,24 @@ export function parseCommit(message) {
 /**
  * Checks a PR title against Conventional Commits. Returns a message saying
  * what to change, or null when it's fine.
+ *
+ * Under the `follow-upstream` version policy, a minor or major release
+ * (`feat`, or `!`) is refused unless the PR's head is a `sync/*` branch, since
+ * those versions belong to the upstream project.
  */
-export function checkTitle(title) {
-  if (TITLE.test(title)) return null;
+export function checkTitle(title, { headRef = "", policy = "semver" } = {}) {
+  if (TITLE.test(title)) {
+    const commit = parseCommit(title);
+    if (policy === "follow-upstream" && !headRef.startsWith("sync/")) {
+      if (commit.breaking) {
+        return "This repo's major versions follow the upstream project, so only a `sync/*` PR bringing in an upstream major can be breaking (`!`). Drop the `!`, or keep the change for that sync.";
+      }
+      if (commit.type === "feat") {
+        return "This repo's minor versions follow the upstream project, so `feat` is only for `sync/*` PRs that bring in an upstream minor. Use `fix` or `perf` for a change that should release as a patch, or `chore` for one that shouldn't.";
+      }
+    }
+    return null;
+  }
   return `The PR title must be \`type(scope): description\`, with the scope optional and one of these types: ${TYPES.join(", ")}. Put \`!\` just before the colon for a breaking change (\`feat!:\`, \`feat(pill)!:\`). \`refactor\` and \`build\` aren't allowed: use \`chore\`, or \`perf\` when it's faster.`;
 }
 

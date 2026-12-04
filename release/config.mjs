@@ -11,9 +11,12 @@
  *
  * RELEASE_PKG_ROOT is the published package's directory, relative to the repo
  * root (default `.`).
+ *
+ * RELEASE_TAG_FORMAT names the tags (default `v${version}`); see tags.mjs.
  */
 import { fileURLToPath } from "node:url";
 import { BETA, STABLE, integrationBranch } from "./branches.mjs";
+import { tagFormat } from "./tags.mjs";
 
 const integration = integrationBranch();
 
@@ -23,7 +26,7 @@ export default {
     { name: BETA, prerelease: true, channel: BETA },
     { name: integration, prerelease: "alpha", channel: "alpha" },
   ],
-  tagFormat: "v${version}",
+  tagFormat: tagFormat(),
   plugins: [
     ["@semantic-release/commit-analyzer", { preset: "conventionalcommits" }],
     fileURLToPath(new URL("./notes.mjs", import.meta.url)),

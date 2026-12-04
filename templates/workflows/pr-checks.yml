@@ -20,3 +20,4 @@ jobs:
         uses: klink-ing/release-kit/actions/check-pr@__KIT_SHA__ # __KIT_VERSION__
         with:
           integration-branch: __INTEGRATION__
+          version-policy: __VERSION_POLICY__

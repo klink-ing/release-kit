@@ -13,22 +13,28 @@
  * stable tag on the base branch. Prereleases (into beta) aren't numbered here.
  *
  * Reads BASE_REF, HEAD_REF, BASE_SHA, HEAD_SHA, PR_NUMBER and PR_BODY, plus
- * GITHUB_REPOSITORY and GITHUB_TOKEN to read the other PRs' notes.
+ * GITHUB_REPOSITORY and GITHUB_TOKEN to read the other PRs' notes, and
+ * RELEASE_TAG_FORMAT for the tags' names.
  */
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { STABLE, integrationBranch, isStablePromotion } from "./branches.mjs";
 import { extractReleaseNotes, isNone, parseCommit } from "./release-note.mjs";
 import { generateSections, prBodyFetcher, releaseTitle, renderNotes, repoSlug } from "./notes.mjs";
+import { formatTag, stableTagPatterns, tagFormat, versionOf } from "./tags.mjs";
 
 export const MARKER = "<!-- release-notes-preview -->";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
 
-/** The last stable tag reachable from `sha`, or null when there's none yet. */
-function lastStableTag(sha) {
+/**
+ * The last stable tag in this repo's format reachable from `sha`, or null when
+ * there's none yet. Tags in other formats, like an upstream project's, are
+ * skipped.
+ */
+function lastStableTag(sha, format = tagFormat()) {
   try {
-    return git("describe", "--tags", "--abbrev=0", "--exclude=*-*", sha).trim() || null;
+    return git("describe", "--tags", "--abbrev=0", ...stableTagPatterns(format), sha).trim() || null;
   } catch {
     return null;
   }
@@ -50,7 +56,7 @@ function commitsBetween(base, head) {
  * The next stable version after `tag` for these commits, or null for none.
  * Without a tag, it's the first release, which semantic-release makes 1.0.0.
  */
-export function nextVersion(tag, commits) {
+export function nextVersion(tag, commits, format = tagFormat()) {
   const parsed = commits.map(({ message }) => parseCommit(message));
   if (!tag) {
     const releasable = parsed.some(
@@ -58,7 +64,9 @@ export function nextVersion(tag, commits) {
     );
     return releasable ? "1.0.0" : null;
   }
-  const [major, minor, patch] = tag.replace(/^v/, "").split(".").map(Number);
+  const version = versionOf(tag, format);
+  if (!version) throw new Error(`${tag} isn't a release tag in the format ${format}.`);
+  const [major, minor, patch] = version.split("-")[0].split(".").map(Number);
   if (parsed.some((commit) => commit.breaking)) return `${major + 1}.0.0`;
   if (parsed.some((commit) => commit.type === "feat")) return `${major}.${minor + 1}.0`;
   if (parsed.some((commit) => ["fix", "perf"].includes(commit.type))) {
@@ -132,7 +140,7 @@ export async function previewComment({
     );
   }
   if (written) {
-    const title = releaseTitle({ version, previousTag, tag: `v${version}`, date, slug });
+    const title = releaseTitle({ version, previousTag, tag: formatTag(version), date, slug });
     lines.push(
       `Adding the \`promote\` label releases **${version}** with this PR's "Release notes", as written:`,
       "",

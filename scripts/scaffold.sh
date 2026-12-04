@@ -7,20 +7,33 @@
 # since each repo edits them (its toolchain and build, its wording).
 #
 # Usage: scaffold.sh <repo dir> [--integration <branch>] [--pkg-root <dir>]
+#                    [--tag-format <format>] [--ci-workflow <path>]
+#                    [--version-policy semver|follow-upstream]
 #                    [--ref <kit commit>]
-# Defaults: --integration main, --pkg-root ., --ref this checkout's HEAD.
+# Defaults: --integration main, --pkg-root ., --tag-format 'v${version}',
+# --ci-workflow .github/workflows/ci.yml, --version-policy semver, --ref this
+# checkout's HEAD.
+#
+# --tag-format only reaches release.yml when the scaffold writes it; on a repo
+# already on the kit, set release.yml's `tag-format` by hand.
 set -euo pipefail
 
 kit=$(cd "$(dirname "$0")/.." && pwd)
-repo=${1:?Usage: scaffold.sh <repo dir> [--integration <branch>] [--pkg-root <dir>] [--ref <kit commit>]}
+repo=${1:?Usage: scaffold.sh <repo dir> [--integration <branch>] [--pkg-root <dir>] [--tag-format <format>] [--ci-workflow <path>] [--version-policy semver|follow-upstream] [--ref <kit commit>]}
 shift
 integration=main
 pkg_root=.
+tag_format='v${version}'
+ci_workflow=.github/workflows/ci.yml
+version_policy=semver
 ref=$(git -C "$kit" rev-parse HEAD)
 while (($#)); do
   case $1 in
     --integration) integration=$2 ;;
     --pkg-root) pkg_root=$2 ;;
+    --tag-format) tag_format=$2 ;;
+    --ci-workflow) ci_workflow=$2 ;;
+    --version-policy) version_policy=$2 ;;
     --ref) ref=$(git -C "$kit" rev-parse "$2^{commit}") ;;
     *)
       echo "Unknown option: $1" >&2
@@ -29,11 +42,24 @@ while (($#)); do
   esac
   shift 2
 done
+if [[ $tag_format != *'${version}' || $tag_format == *'${version}'*'${version}' ]]; then
+  echo "--tag-format must be a prefix followed by \${version}, like 'solid-v\${version}'." >&2
+  exit 2
+fi
+case $version_policy in
+  semver | follow-upstream) ;;
+  *)
+    echo "--version-policy must be semver or follow-upstream." >&2
+    exit 2
+    ;;
+esac
 version=$(git -C "$kit" describe --tags --exact-match "$ref" 2>/dev/null || echo "${ref:0:7}")
 
 render() { # render <template> <destination>
   sed -e "s|__KIT_SHA__|$ref|g" -e "s|__KIT_VERSION__|$version|g" \
-    -e "s|__INTEGRATION__|$integration|g" -e "s|__PKG_ROOT__|$pkg_root|g" "$1" >"$2"
+    -e "s|__INTEGRATION__|$integration|g" -e "s|__PKG_ROOT__|$pkg_root|g" \
+    -e "s|__TAG_FORMAT__|$tag_format|g" -e "s|__CI_WORKFLOW__|$ci_workflow|g" \
+    -e "s|__VERSION_POLICY__|$version_policy|g" "$1" >"$2"
   if grep -q '__[A-Z_]*__' "$2"; then
     echo "Left a placeholder in $2" >&2
     exit 1
