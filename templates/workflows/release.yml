@@ -27,7 +27,8 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-      id-token: write
+      id-token: write # __NPM__
+      packages: write # __GITHUB_PACKAGES__
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +48,7 @@ jobs:
           integration-branch: __INTEGRATION__
           pkg-root: __PKG_ROOT__
           tag-format: __TAG_FORMAT__
+          registry-token: ${{ secrets.GITHUB_TOKEN }} # __GITHUB_PACKAGES__
 
   sync:
     name: Sync release branches
