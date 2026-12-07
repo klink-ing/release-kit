@@ -77,6 +77,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 
    Other options:
 
+   - `--pkg-root <dir>`: the package to publish (default `.`). Give it more than once to publish several packages from one repo: see [Publishing several packages](#publishing-several-packages).
    - `--ci-workflow <path>`: the CI workflow the promote bot waits for (default `.github/workflows/ci.yml`).
    - `--tag-format <format>`: the release tags, a prefix followed by `${version}` (default `v${version}`). A repo that already holds another project's `v*` tags, like a fork, needs a prefix of its own, or semantic-release reads those tags as its own releases. Only a newly written `release.yml` gets it; on a repo already on the kit, set `tag-format` in `release.yml` by hand.
    - `--version-policy follow-upstream`: see [Following an upstream's versions](#following-an-upstreams-versions).
@@ -150,6 +151,27 @@ git describe --tags --abbrev=0 --match='v[0-9]*' --exclude='v*-*' origin/stable
 - The section ends at the next `##` heading or a `---` line, so put anything else, like a footer, after one.
 - The PR's "Release notes preview" comment shows the version, warns when it's a major, lists every change since the last stable release to write from, and shows the notes exactly as they'll be published.
 <!-- agent-rules:end -->
+
+## Publishing several packages
+
+A workspace can publish several packages in lockstep: every release publishes all of them at the same version, under one tag and one GitHub release. List their directories under `pkg-roots` in `release.yml`, in place of `pkg-root`:
+
+```yaml
+- uses: klink-ing/release-kit/actions/release@<sha>
+  with:
+    github-token: ${{ secrets.GITHUB_TOKEN }}
+    pkg-roots: |
+      packages/utils
+      packages/markers
+```
+
+- **Every package gets every version.** A release publishes each listed package, including ones its commits didn't touch.
+- **Order matters for workspace dependencies.** Packages publish in the order listed, so list a package before the packages that depend on it. A `workspace:*` dependency on another listed package publishes as the release's version, so a dependency the packages share has to be listed too, unless it's private and bundled into each package.
+- **Each package needs its own registry setup** (step 5): a trusted publisher on npm, or Actions access on GitHub Packages.
+- Set `pkg-root` or `pkg-roots`, not both. A release with both fails before it publishes anything.
+- The ladder, promotions, PR checks and the notes preview work as they do for one package.
+
+`scaffold.sh` writes `pkg-roots` when given `--pkg-root` more than once.
 
 ## Following an upstream's versions
 

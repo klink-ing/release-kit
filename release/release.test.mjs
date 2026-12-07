@@ -18,6 +18,7 @@ import {
   parseCommit,
 } from "./release-note.mjs";
 import { generateSections, pickPromotion, renderNotes, repoSlug } from "./notes.mjs";
+import { releaseConfig } from "./config.mjs";
 import { nextVersion, previewComment } from "./preview.mjs";
 import { formatTag, stableTagPatterns, tagFormat, tagPrefix, versionOf } from "./tags.mjs";
 
@@ -231,6 +232,54 @@ describe("tags", () => {
   });
   it("matches stable tags with the prefix, even one containing a dash", () => {
     assert.deepEqual(stableTagPatterns(solid), ["--match=solid-v[0-9]*", "--exclude=solid-v*-*"]);
+  });
+});
+
+describe("releaseConfig", () => {
+  const PNPM = "@anolilab/semantic-release-pnpm";
+  const published = (env) =>
+    releaseConfig(env)
+      .plugins.filter((plugin) => Array.isArray(plugin) && plugin[0] === PNPM)
+      .map(([, options]) => options);
+  it("publishes every root in RELEASE_PKG_ROOTS, in order", () => {
+    assert.deepEqual(published({ RELEASE_PKG_ROOTS: "packages/utils\npackages/markers" }), [
+      { pkgRoot: "packages/utils", npmPublish: true },
+      { pkgRoot: "packages/markers", npmPublish: true },
+    ]);
+  });
+  it("keeps the other plugins around the publish entries", () => {
+    const names = releaseConfig({ RELEASE_PKG_ROOTS: "a\nb" }).plugins.map((plugin) =>
+      (Array.isArray(plugin) ? plugin[0] : plugin).replace(/^.*\//, ""),
+    );
+    assert.deepEqual(names, [
+      "commit-analyzer",
+      "notes.mjs",
+      "semantic-release-pnpm",
+      "semantic-release-pnpm",
+      "github",
+    ]);
+  });
+  it("ignores blank lines and spaces around each root", () => {
+    assert.deepEqual(
+      published({ RELEASE_PKG_ROOTS: "\n  packages/utils \n\npackages/markers\n" }).map((o) => o.pkgRoot),
+      ["packages/utils", "packages/markers"],
+    );
+  });
+  it("refuses a pkg-root alongside pkg-roots", () => {
+    assert.throws(
+      () => releaseConfig({ RELEASE_PKG_ROOT: "packages/shorthand", RELEASE_PKG_ROOTS: "packages/markers" }),
+      /pkg-root.*pkg-roots/,
+    );
+  });
+  it("takes pkg-roots alongside the default pkg-root", () => {
+    assert.deepEqual(
+      published({ RELEASE_PKG_ROOT: ".", RELEASE_PKG_ROOTS: "packages/markers" }).map((o) => o.pkgRoot),
+      ["packages/markers"],
+    );
+  });
+  it("publishes pkg-root alone, or the repo root by default", () => {
+    assert.deepEqual(published({ RELEASE_PKG_ROOT: "package" }), [{ pkgRoot: "package", npmPublish: true }]);
+    assert.deepEqual(published({}), [{ pkgRoot: ".", npmPublish: true }]);
   });
 });
 

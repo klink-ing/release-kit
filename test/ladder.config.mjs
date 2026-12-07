@@ -1,12 +1,20 @@
-// The kit's config with only the plugins that work offline: versions and
-// notes, without publishing to npm or GitHub. Used by ladder.test.sh.
-import { fileURLToPath } from "node:url";
-import config from "../release/config.mjs";
+// The kit's config with only the plugins that work offline, for
+// ladder.test.sh. Versions and notes always; nothing reaches GitHub.
+//
+// With RELEASE_LADDER_PACK set, the kit's publish entries stay in, set to pack
+// each package instead of publishing it.
+import { releaseConfig } from "../release/config.mjs";
+
+const PNPM = "@anolilab/semantic-release-pnpm";
+const config = releaseConfig();
+const pack = Boolean(process.env.RELEASE_LADDER_PACK);
 
 export default {
   ...config,
-  plugins: [
-    ["@semantic-release/commit-analyzer", { preset: "conventionalcommits" }],
-    fileURLToPath(new URL("../release/notes.mjs", import.meta.url)),
-  ],
+  plugins: config.plugins.flatMap((plugin) => {
+    const name = Array.isArray(plugin) ? plugin[0] : plugin;
+    if (name === "@semantic-release/github") return [];
+    if (name !== PNPM) return [plugin];
+    return pack ? [[PNPM, { ...plugin[1], npmPublish: false, tarballDir: "." }]] : [];
+  }),
 };
