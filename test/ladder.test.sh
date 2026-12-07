@@ -4,7 +4,8 @@
 # fast-forward promotion to beta and then to stable, a hotfix and its sync,
 # and a promotion that skips beta. Checks the tags each run makes.
 #
-# Needs Node 26.13 or later (semantic-release 26) and the kit's dependencies.
+# Needs Node 26.13 or later (semantic-release 26), the kit's dependencies, and
+# pnpm, which the workspace scenario packs with.
 set -uo pipefail
 
 kit=$(cd "$(dirname "$0")/.." && pwd)
@@ -199,6 +200,7 @@ fi
 unset TAG_FORMAT
 
 echo "# a pnpm workspace that releases two packages in lockstep"
+command -v pnpm >/dev/null || { echo "not ok - the workspace scenario needs pnpm on PATH"; exit 1; }
 # The real publish plugin, packing tarballs instead of publishing. markers
 # depends on utils through the workspace protocol. pnpm 12 names the tarball
 # by its absolute path, so the plugin leaves it in the clone's root whatever
