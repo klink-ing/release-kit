@@ -247,17 +247,12 @@ describe("releaseConfig", () => {
       { pkgRoot: "packages/markers", npmPublish: true },
     ]);
   });
-  it("keeps the other plugins around the publish entries", () => {
-    const names = releaseConfig({ RELEASE_PKG_ROOTS: "a\nb" }).plugins.map((plugin) =>
-      (Array.isArray(plugin) ? plugin[0] : plugin).replace(/^.*\//, ""),
-    );
-    assert.deepEqual(names, [
-      "commit-analyzer",
-      "notes.mjs",
-      "semantic-release-pnpm",
-      "semantic-release-pnpm",
-      "github",
-    ]);
+  it("keeps the other plugins, with their options, around the publish entries", () => {
+    const [analyzer, notes, utils, markers, github] = releaseConfig({ RELEASE_PKG_ROOTS: "a\nb" }).plugins;
+    assert.deepEqual(analyzer, ["@semantic-release/commit-analyzer", { preset: "conventionalcommits" }]);
+    assert.match(notes, /\/release\/notes\.mjs$/);
+    assert.deepEqual([utils[0], markers[0]], [PNPM, PNPM]);
+    assert.deepEqual(github, ["@semantic-release/github", { failCommentCondition: false }]);
   });
   it("ignores blank lines and spaces around each root", () => {
     assert.deepEqual(

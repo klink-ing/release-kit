@@ -21,7 +21,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 
 | Action | What it does |
 |---|---|
-| `actions/release` | Runs semantic-release 26 on Node 26 with the kit's config and locked plugins. The repo's own Node stays first on PATH for `pnpm publish` and its lifecycle scripts. |
+| `actions/release` | Runs semantic-release 26 on Node 26 with the kit's config and locked plugins, publishing the package at `pkg-root`, or every package listed in `pkg-roots`. The repo's own Node stays first on PATH for `pnpm publish` and its lifecycle scripts. |
 | `actions/sync` | After a release on stable or beta, merges or fast-forwards the released commit into the branches below that lack it. |
 | `actions/report-failure` | Opens an issue (or comments on the open one) when a release or sync fails. |
 | `actions/promote` | Waits for the PR's checks, then lands a promotion (fast-forward only) or a sync (fast-forward or merge). Runs on the `promote` label, or by hand with the PR's number. |
@@ -42,7 +42,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 
    `stable` has to exist before the first release, even an alpha: it's the config's only non-prerelease branch, and without it every run fails with `ERELEASEBRANCHES`. Start it at the newest stable release tag, or at the integration branch's first commit if there isn't one, never at the tip, which would release everything there to `@latest` at once. The PR ruleset refuses to create it, so the wizard creates it as the release app.
 4. **Repo settings:** squash merging only (no merge commits or rebase), auto-merge on.
-5. **Publishing.** On npm, the package's trusted publisher is the repo's own `.github/workflows/release.yml`. npm checks the calling workflow's file name, which stays the same when the publish runs in a kit action.
+5. **Publishing.** On npm, the package's trusted publisher is the repo's own `.github/workflows/release.yml`. npm checks the calling workflow's file name, which stays the same when the publish runs in a kit action. A repo that publishes several packages sets this up for each one.
 
    - npm only lets you add a trusted publisher to a package that exists. For a new package, publish a placeholder by hand first, below any version the kit will make, then deprecate it:
 
@@ -65,7 +65,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
    To publish to GitHub Packages instead:
    - Scaffold with `--registry github`. `release.yml` then gives the job `packages: write` in place of `id-token: write`, and passes the job's `GITHUB_TOKEN` to the release action as `registry-token`.
    - Set `publishConfig.registry` to `https://npm.pkg.github.com` in the package's `package.json`. The package's scope must be the repo owner's name.
-   - If the package was first published from outside this repo's workflows (by hand, with a personal token), open the package's settings on GitHub, and under "Manage Actions access" give this repo the Write role. Without it, the job's token can't publish new versions.
+   - If a package was first published from outside this repo's workflows (by hand, with a personal token), open the package's settings on GitHub, and under "Manage Actions access" give this repo the Write role. Without it, the job's token can't publish new versions. Do this for each package that was.
    - Anyone installing from GitHub Packages needs a token with `read:packages`, even for a public package.
 6. **The workflows.** From a kit checkout:
 
