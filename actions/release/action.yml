@@ -17,6 +17,14 @@ inputs:
   pkg-root:
     description: The published package's directory, relative to the repo root.
     default: .
+  pkg-roots:
+    description: >-
+      Several packages to publish in lockstep, one directory per line,
+      relative to the repo root. Every release publishes all of them at the
+      same version, under one tag. They publish in the order listed, so list a
+      package before the packages that depend on it. Set this or pkg-root,
+      not both.
+    default: ""
   tag-format:
     description: >-
       The release tags' format: a prefix, then `${version}`. Give a fork that
@@ -77,6 +85,7 @@ runs:
         NPM_TOKEN: ${{ inputs.registry-token }}
         RELEASE_INTEGRATION_BRANCH: ${{ inputs.integration-branch }}
         RELEASE_PKG_ROOT: ${{ inputs.pkg-root }}
+        RELEASE_PKG_ROOTS: ${{ inputs.pkg-roots }}
         RELEASE_TAG_FORMAT: ${{ inputs.tag-format }}
       run: |
         kit=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)

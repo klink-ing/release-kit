@@ -14,15 +14,18 @@
 # --ci-workflow .github/workflows/ci.yml, --version-policy semver,
 # --registry npm, --ref this checkout's HEAD.
 #
-# --tag-format and --registry only reach release.yml when the scaffold writes
-# it; on a repo already on the kit, change release.yml by hand.
+# --pkg-root may be given more than once, to publish several packages in
+# lockstep: release.yml then lists them under pkg-roots, in the order given.
+#
+# --pkg-root, --tag-format and --registry only reach release.yml when the
+# scaffold writes it; on a repo already on the kit, change release.yml by hand.
 set -euo pipefail
 
 kit=$(cd "$(dirname "$0")/.." && pwd)
 repo=${1:?Usage: scaffold.sh <repo dir> [--integration <branch>] [--pkg-root <dir>] [--tag-format <format>] [--ci-workflow <path>] [--version-policy semver|follow-upstream] [--registry npm|github] [--ref <kit commit>]}
 shift
 integration=main
-pkg_root=.
+pkg_roots=()
 tag_format='v${version}'
 ci_workflow=.github/workflows/ci.yml
 version_policy=semver
@@ -31,7 +34,7 @@ ref=$(git -C "$kit" rev-parse HEAD)
 while (($#)); do
   case $1 in
     --integration) integration=$2 ;;
-    --pkg-root) pkg_root=$2 ;;
+    --pkg-root) pkg_roots+=("$2") ;;
     --tag-format) tag_format=$2 ;;
     --ci-workflow) ci_workflow=$2 ;;
     --version-policy) version_policy=$2 ;;
@@ -67,12 +70,24 @@ case $registry in
 esac
 version=$(git -C "$kit" describe --tags --exact-match "$ref" 2>/dev/null || echo "${ref:0:7}")
 
+((${#pkg_roots[@]})) || pkg_roots=(.)
+
 render() { # render <template> <destination>
-  sed -e "/ # $drop\$/d" -e "s| # $keep\$||" \
+  # Several package roots replace the pkg-root line with a pkg-roots block.
+  PKG_ROOTS=$(printf '%s\n' "${pkg_roots[@]}") awk '
+    BEGIN { n = split(ENVIRON["PKG_ROOTS"], list, "\n") }
+    n > 1 && /^ *pkg-root: __PKG_ROOT__$/ {
+      indent = substr($0, 1, index($0, "pkg-root:") - 1)
+      print indent "pkg-roots: |"
+      for (i = 1; i <= n; i++) print indent "  " list[i]
+      next
+    }
+    { print }
+  ' "$1" | sed -e "/ # $drop\$/d" -e "s| # $keep\$||" \
     -e "s|__KIT_SHA__|$ref|g" -e "s|__KIT_VERSION__|$version|g" \
-    -e "s|__INTEGRATION__|$integration|g" -e "s|__PKG_ROOT__|$pkg_root|g" \
+    -e "s|__INTEGRATION__|$integration|g" -e "s|__PKG_ROOT__|${pkg_roots[0]}|g" \
     -e "s|__TAG_FORMAT__|$tag_format|g" -e "s|__CI_WORKFLOW__|$ci_workflow|g" \
-    -e "s|__VERSION_POLICY__|$version_policy|g" "$1" >"$2"
+    -e "s|__VERSION_POLICY__|$version_policy|g" >"$2"
   if grep -q '__[A-Z_]*__' "$2"; then
     echo "Left a placeholder in $2" >&2
     exit 1

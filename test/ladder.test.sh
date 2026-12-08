@@ -4,7 +4,8 @@
 # fast-forward promotion to beta and then to stable, a hotfix and its sync,
 # and a promotion that skips beta. Checks the tags each run makes.
 #
-# Needs Node 26.13 or later (semantic-release 26) and the kit's dependencies.
+# Needs Node 26.13 or later (semantic-release 26), the kit's dependencies, and
+# pnpm, which the workspace scenario packs with.
 set -uo pipefail
 
 kit=$(cd "$(dirname "$0")/.." && pwd)
@@ -52,6 +53,7 @@ release() {
     git switch --quiet -C "$1" "origin/$1"
     env -i HOME="$HOME" PATH="$PATH" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" GIT_CONFIG_NOSYSTEM=1 \
       RELEASE_INTEGRATION_BRANCH=main ${TAG_FORMAT:+RELEASE_TAG_FORMAT="$TAG_FORMAT"} \
+      ${PKG_ROOTS:+RELEASE_PKG_ROOTS="$PKG_ROOTS"} ${PACK:+RELEASE_LADDER_PACK=1} \
       node "$kit/node_modules/semantic-release/bin/semantic-release.js" \
       --no-ci --extends "$kit/test/ladder.config.mjs" --repository-url "file://$origin" \
       >"$work/last.log" 2>&1 || { echo "semantic-release failed on $1:"; cat "$work/last.log"; }
@@ -196,6 +198,73 @@ else
   passed=$((passed + 1))
 fi
 unset TAG_FORMAT
+
+echo "# a pnpm workspace that releases two packages in lockstep"
+command -v pnpm >/dev/null || { echo "not ok - the workspace scenario needs pnpm on PATH"; exit 1; }
+# The real publish plugin, packing tarballs instead of publishing. markers
+# depends on utils through the workspace protocol. pnpm 12 names the tarball
+# by its absolute path, so the plugin leaves it in the clone's root whatever
+# its tarballDir says.
+origin=$work/workspace.git
+dev=$work/workspace
+git init --quiet --bare "$origin"
+git clone --quiet "$origin" "$dev" 2>/dev/null
+(
+  cd "$dev"
+  git switch --quiet -c main
+  mkdir -p packages/utils packages/markers
+  printf 'packages:\n  - packages/*\n' >pnpm-workspace.yaml
+  echo '{ "name": "workspace", "private": true }' >package.json
+  echo '{ "name": "@test/utils", "version": "0.0.0-development" }' >packages/utils/package.json
+  echo '{ "name": "@test/markers", "version": "0.0.0-development", "dependencies": { "@test/utils": "workspace:*" } }' \
+    >packages/markers/package.json
+  git add -A
+  git commit --quiet -m "feat: base"
+  git push --quiet origin main main:stable
+)
+export PKG_ROOTS=$'packages/utils\npackages/markers' PACK=1
+# expect_packed <description> <version>: both tarballs at the version, and
+# markers' dependency on utils published as that version.
+expect_packed() {
+  local manifests
+  manifests=$(for t in "$dev"/*.tgz; do tar -xOzf "$t" package/package.json; echo; done 2>/dev/null |
+    jq -sc 'map({name, version, utils: .dependencies["@test/utils"]}) | sort_by(.name)')
+  local want
+  want=$(jq -nc --arg v "$2" '[{name: "@test/markers", version: $v, utils: $v}, {name: "@test/utils", version: $v, utils: null}]')
+  if [[ $manifests == "$want" ]]; then
+    echo "ok - $1"
+    passed=$((passed + 1))
+  else
+    echo "not ok - $1: packed ${manifests:-nothing}"
+    cat "$work/last.log"
+    failed=$((failed + 1))
+  fi
+  clean
+}
+# clean: the clone without the last release's tarballs and version bumps,
+# which `commit` would otherwise commit.
+clean() {
+  git -C "$dev" checkout --quiet -- .
+  git -C "$dev" clean --quiet -fdx
+}
+# pack <branch>: a release from a clean clone, as a fresh CI checkout would
+# be, packing both packages into its root.
+pack() {
+  clean
+  release "$1"
+}
+pack stable
+expect_tag "stable makes the first release" v1.0.0
+expect_packed "it packs both packages at 1.0.0" 1.0.0
+commit main "feat: markers"
+pack main
+expect_tag "a feature on main is an alpha" v1.1.0-alpha.1
+expect_packed "both packages pack at the alpha, with utils at the same version" 1.1.0-alpha.1
+ff main stable
+pack stable
+expect_tag "promoting releases the minor" v1.1.0
+expect_packed "both packages pack at the minor" 1.1.0
+unset PKG_ROOTS PACK
 
 echo
 echo "$passed passed, $failed failed"

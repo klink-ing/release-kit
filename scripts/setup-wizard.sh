@@ -325,16 +325,34 @@ pr_rulesets() {
     --jq '.[] | select(.target == "branch" and .source_type == "Repository") | "\(.id)\t\(.name)"')
 }
 
-# The package the repo's release.yml publishes, from its pkg-root, unless
-# that package.json is private (a workspace root, or a repo not on the kit yet).
+# The packages the repo's release.yml publishes, from its pkg-root or
+# pkg-roots, space-separated. A private package.json is left out (a workspace
+# root, or a repo not on the kit yet).
 detect_package() {
-  local root path
-  root=$(gh api "repos/$REPO/contents/.github/workflows/release.yml?ref=$INTEGRATION" --jq .content 2>/dev/null |
-    base64 --decode 2>/dev/null | sed -n "s/^ *pkg-root: *['\"]*\([^'\"]*\)['\"]* *$/\1/p" | head -n1) || true
-  path=package.json
-  [[ -n $root && $root != . ]] && path="$root/package.json"
-  gh api "repos/$REPO/contents/$path?ref=$INTEGRATION" --jq .content 2>/dev/null |
-    base64 --decode 2>/dev/null | jq -r 'select(.private != true) | .name // empty' 2>/dev/null || true
+  local release root path name names=()
+  release=$(gh api "repos/$REPO/contents/.github/workflows/release.yml?ref=$INTEGRATION" --jq .content 2>/dev/null |
+    base64 --decode 2>/dev/null) || true
+  while IFS= read -r root; do
+    path=package.json
+    [[ -n $root && $root != . ]] && path="$root/package.json"
+    name=$(gh api "repos/$REPO/contents/$path?ref=$INTEGRATION" --jq .content 2>/dev/null |
+      base64 --decode 2>/dev/null | jq -r 'select(.private != true) | .name // empty' 2>/dev/null) || true
+    [[ -n $name ]] && names+=("$name")
+  done < <(release_roots <<<"$release")
+  echo "${names[*]-}"
+}
+
+# The package roots in a release.yml on stdin: the pkg-root value, or each
+# line of the pkg-roots block. Prints `.` when it names neither.
+release_roots() {
+  awk '
+    block && !NF { next }
+    block && match($0, /^ */) && RLENGTH > indent { print $1; found = 1; next }
+    { block = 0 }
+    /^ *pkg-roots: *[|>]-? *$/ { block = 1; match($0, /^ */); indent = RLENGTH; next }
+    /^ *pkg-root: / { sub(/^ *pkg-root: */, ""); gsub(/["\047 ]/, ""); print; found = 1 }
+    END { if (!found) print "." }
+  '
 }
 
 # ── Checks ────────────────────────────────────────────────────────────────
@@ -423,37 +441,58 @@ check_5() {
   fi
 }
 
-# NPM_PACKAGE is the package's name, - for none, or empty when unknown.
-NPM_PACKAGE=""
-# The package detected from the repo wins over a saved answer, which may date
+# NPM_PACKAGES holds every package release.yml publishes, space-separated,
+# - for none, or empty when unknown. NPM_PACKAGE is the one a step is on.
+NPM_PACKAGES="" NPM_PACKAGE=""
+# The packages detected from the repo win over a saved answer, which may date
 # from before the kit's release.yml was merged.
 find_package() {
-  NPM_PACKAGE=$(detect_package)
-  [[ -n $NPM_PACKAGE ]] || NPM_PACKAGE=$(repo_saved NPM_PACKAGE)
+  NPM_PACKAGES=$(detect_package)
+  [[ -n $NPM_PACKAGES ]] || NPM_PACKAGES=$(repo_saved NPM_PACKAGE)
 }
 ask_package() {
-  ask NPM_PACKAGE "npm package name (blank if it isn't published):"
-  remember_repo NPM_PACKAGE "${NPM_PACKAGE:--}"
+  ask NPM_PACKAGES "npm package names, space-separated (blank if none is published):"
+  remember_repo NPM_PACKAGE "${NPM_PACKAGES:--}"
 }
 
+# join_details prints its arguments joined with "; ".
+join_details() {
+  local out
+  out=$(printf '%s; ' "$@")
+  printf '%s' "${out%; }"
+}
+
+MAIN_TAGGED=()
 check_6() {
+  MAIN_TAGGED=()
   find_package
-  if [[ -z $NPM_PACKAGE ]]; then
+  if [[ -z $NPM_PACKAGES ]]; then
     is todo "which npm package?"
     return
-  elif [[ $NPM_PACKAGE == - ]]; then
+  elif [[ $NPM_PACKAGES == - ]]; then
     is done "no npm package"
     return
   fi
-  local tags
-  if ! tags=$(npm view "$NPM_PACKAGE" dist-tags --json 2>/dev/null); then
-    is done "$NPM_PACKAGE isn't on npm yet"
-  elif ! grep -q '"main"' <<<"$tags"; then
-    is done "$NPM_PACKAGE has no @main tag"
-  elif ! grep -q '"alpha"' <<<"$tags"; then
-    is blocked "waiting for $NPM_PACKAGE's first @alpha"
+  local pkg tags waiting=() details=()
+  for pkg in $NPM_PACKAGES; do
+    if ! tags=$(npm view "$pkg" dist-tags --json 2>/dev/null); then
+      details+=("$pkg isn't on npm yet")
+    elif ! grep -q '"main"' <<<"$tags"; then
+      details+=("$pkg has no @main tag")
+    elif ! grep -q '"alpha"' <<<"$tags"; then
+      waiting+=("$pkg")
+      details+=("waiting for $pkg's first @alpha")
+    else
+      MAIN_TAGGED+=("$pkg")
+      details+=("$pkg still has @main")
+    fi
+  done
+  if ((${#MAIN_TAGGED[@]})); then
+    is todo "$(join_details "${details[@]}")"
+  elif ((${#waiting[@]})); then
+    is blocked "$(join_details "${details[@]}")"
   else
-    is todo "$NPM_PACKAGE still has @main"
+    is done "$(join_details "${details[@]}")"
   fi
 }
 
@@ -508,12 +547,18 @@ placeholders() { # placeholders: undeprecated placeholder versions, one per line
     | select((.version | startswith("0.0.0-")) and (.deprecated // "") == "")
     | .version'
 }
+# trust_key is where the date of NPM_PACKAGE's last good trusted-publisher check
+# is saved. A repo with one package keeps the key it had before pkg-roots.
+trust_key() {
+  local pkgs=($NPM_PACKAGES)
+  if ((${#pkgs[@]} == 1)); then echo NPM_TRUST_OK; else echo "NPM_TRUST_OK_${NPM_PACKAGE//[^A-Za-z0-9]/_}"; fi
+}
 check_9() {
   find_package
-  if [[ -z $NPM_PACKAGE ]]; then
+  if [[ -z $NPM_PACKAGES ]]; then
     is todo "which npm package?"
     return
-  elif [[ $NPM_PACKAGE == - ]]; then
+  elif [[ $NPM_PACKAGES == - ]]; then
     is done "no npm package"
     return
   elif gh api "repos/$REPO/contents/.github/workflows/release.yml?ref=$INTEGRATION" --jq .content 2>/dev/null |
@@ -521,6 +566,16 @@ check_9() {
     is done "publishes to GitHub Packages"
     return
   fi
+  local todo=0 details=()
+  for NPM_PACKAGE in $NPM_PACKAGES; do
+    check_9_one
+    [[ $STATUS == todo ]] && todo=1
+    details+=("$DETAIL")
+  done
+  if ((todo)); then is todo "$(join_details "${details[@]}")"; else is done "$(join_details "${details[@]}")"; fi
+}
+# check_9_one checks stage 9 for NPM_PACKAGE alone.
+check_9_one() {
   if ! public_doc >/dev/null; then
     is todo "$NPM_PACKAGE isn't public on npm yet: publish a placeholder"
     return
@@ -528,10 +583,10 @@ check_9() {
   UNDEPRECATED=$(placeholders | paste -sd ' ' -) || UNDEPRECATED=""
   if [[ -n $UNDEPRECATED ]]; then
     is todo "deprecate the placeholder $UNDEPRECATED"
-  elif [[ -n $(repo_saved NPM_TRUST_OK) ]]; then
-    is done "release.yml may publish and move dist-tags (checked $(repo_saved NPM_TRUST_OK))"
+  elif [[ -n $(repo_saved "$(trust_key)") ]]; then
+    is done "release.yml may publish $NPM_PACKAGE and move its dist-tags (checked $(repo_saved "$(trust_key)"))"
   else
-    is todo "published; check the trusted publisher"
+    is todo "$NPM_PACKAGE is published; check the trusted publisher"
   fi
 }
 
@@ -654,22 +709,25 @@ stage_5() {
 
 stage_6() {
   say "A repo whose prereleases went to @main before the kit can drop that tag once @alpha exists."
-  if [[ -z $NPM_PACKAGE ]]; then
+  if [[ -z $NPM_PACKAGES ]]; then
     ask_package
     check_6
     [[ $STATUS == todo ]] || { ok "$DETAIL"; return; }
   fi
-  if ! confirm "Remove @main from $NPM_PACKAGE?"; then
-    SKIPPED+=("npm dist-tag rm $NPM_PACKAGE main")
-    return
-  fi
-  npm_login || { SKIPPED+=("$NEED_LOGIN"); return; }
-  if npm dist-tag rm "$NPM_PACKAGE" main; then
-    ok "@main removed"
-  else
-    warn "Couldn't remove @main (see npm's error above)."
-    SKIPPED+=("npm dist-tag rm $NPM_PACKAGE main")
-  fi
+  local pkg
+  for pkg in ${MAIN_TAGGED[@]+"${MAIN_TAGGED[@]}"}; do
+    if ! confirm "Remove @main from $pkg?"; then
+      SKIPPED+=("npm dist-tag rm $pkg main")
+      continue
+    fi
+    npm_login || { SKIPPED+=("$NEED_LOGIN"); return; }
+    if npm dist-tag rm "$pkg" main; then
+      ok "@main removed from $pkg"
+    else
+      warn "Couldn't remove @main from $pkg (see npm's error above)."
+      SKIPPED+=("npm dist-tag rm $pkg main")
+    fi
+  done
 }
 
 stage_7() {
@@ -765,11 +823,27 @@ stage_9_publisher() {
 
 stage_9() {
   say "The release workflow publishes with npm trusted publishing (OIDC), so no npm token is stored."
-  if [[ -z $NPM_PACKAGE ]]; then
+  if [[ -z $NPM_PACKAGES ]]; then
     ask_package
     check_9
     [[ $STATUS == todo ]] || { ok "$DETAIL"; return; }
   fi
+  local skipped
+  for NPM_PACKAGE in $NPM_PACKAGES; do
+    check_9_one
+    if [[ $STATUS == done ]]; then
+      ok "$DETAIL"
+      continue
+    fi
+    skipped=${#SKIPPED[@]}
+    stage_9_one
+    # Declining to sign in to npm skips the packages after this one too.
+    ((${#SKIPPED[@]} > skipped)) && [[ ${SKIPPED[${#SKIPPED[@]} - 1]} == "$NEED_LOGIN" ]] && return
+  done
+}
+
+# stage_9_one sets up trusted publishing for NPM_PACKAGE alone.
+stage_9_one() {
   # Whether it's published is checked without credentials, so a skipped step
   # never asks for an npm sign-in.
   local published=0
@@ -852,7 +926,7 @@ stage_9() {
   # 3. The trusted publisher.
   npm_login || { SKIPPED+=("$NEED_LOGIN"); return; }
   if stage_9_publisher; then
-    remember_repo NPM_TRUST_OK "$(date +%Y-%m-%d)"
+    remember_repo "$(trust_key)" "$(date +%Y-%m-%d)"
     return
   fi
   if ! confirm "Set release.yml as a trusted publisher that may publish (npm trust github … --allow-publish)?"; then
@@ -860,7 +934,7 @@ stage_9() {
     return
   fi
   if npm trust github "$NPM_PACKAGE" --repo "$REPO" --file release.yml --allow-publish && stage_9_publisher; then
-    remember_repo NPM_TRUST_OK "$(date +%Y-%m-%d)"
+    remember_repo "$(trust_key)" "$(date +%Y-%m-%d)"
   else
     warn "The trusted publisher still isn't right (see npm's output above)."
     SKIPPED+=("npm trust github $NPM_PACKAGE --repo $REPO --file release.yml --allow-publish, then npm trust list $NPM_PACKAGE --json")

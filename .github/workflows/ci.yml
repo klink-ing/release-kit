@@ -25,16 +25,25 @@ jobs:
       - name: Unit and script tests
         run: npm test
 
+      # The ladder's workspace scenario packs with the real publish plugin.
+      - name: Install pnpm
+        run: npm install --global --no-audit --no-fund pnpm@12.26.0
+
       - name: semantic-release through the whole ladder
         run: npm run test:ladder
 
       - name: Scaffold renders every template
         run: |
-          npm=$(mktemp -d) github=$(mktemp -d)
+          npm=$(mktemp -d) github=$(mktemp -d) several=$(mktemp -d)
           scripts/scaffold.sh "$npm" --integration master --pkg-root package
           scripts/scaffold.sh "$github" --integration master --pkg-root package --registry github
+          scripts/scaffold.sh "$several" --pkg-root packages/utils --pkg-root packages/markers
           # bash -e doesn't stop on a failed `! cmd`, so each absence check exits itself.
-          if grep -rn '__[A-Z_]*__' "$npm/.github" "$github/.github"; then exit 1; fi
+          if grep -rn '__[A-Z_]*__' "$npm/.github" "$github/.github" "$several/.github"; then exit 1; fi
+          grep -qx '          pkg-root: package' "$npm/.github/workflows/release.yml"
+          grep -A2 -x '          pkg-roots: |' "$several/.github/workflows/release.yml" |
+            diff - <(printf '%s\n' '          pkg-roots: |' '            packages/utils' '            packages/markers')
+          if grep -n 'pkg-root:' "$several/.github/workflows/release.yml"; then exit 1; fi
           grep -qx '      id-token: write' "$npm/.github/workflows/release.yml"
           if grep -n 'packages: write\|registry-token' "$npm/.github/workflows/release.yml"; then exit 1; fi
           grep -qx '      packages: write' "$github/.github/workflows/release.yml"
