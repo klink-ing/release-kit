@@ -53,7 +53,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
      ```
 
      npm points `@latest` at it too; that moves at the first promotion into `stable`.
-   - The trusted publisher must allow `npm publish`, not only staged publishing: the kit publishes with `pnpm publish`. Set it up, then check that the permissions list more than `createStagedPackage`:
+   - The trusted publisher must allow `npm publish`, not only staged publishing: the kit publishes with `pnpm publish`. Set it up, then check that `permissions` includes `createPackage` (publish) and `manageDistTags` (promotions move `@beta` and `@latest`), not only `createStagedPackage`:
 
      ```sh
      npm trust github <package> --repo <owner/repo> --file release.yml --allow-publish
