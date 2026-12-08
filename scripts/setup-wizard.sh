@@ -529,7 +529,7 @@ check_9() {
   elif [[ -n $(repo_saved NPM_TRUST_OK) ]]; then
     is done "release.yml may publish and move dist-tags (checked $(repo_saved NPM_TRUST_OK))"
   else
-    is todo "check the trusted publisher"
+    is todo "published; check the trusted publisher"
   fi
 }
 
@@ -760,14 +760,29 @@ stage_9() {
     check_9
     [[ $STATUS == todo ]] || { ok "$DETAIL"; return; }
   fi
-  # Each step that needs npm's credentials signs in only when it runs, so a
-  # package that's already public goes straight to the trusted publisher check.
+  # Whether it's published is checked without credentials, before anything
+  # asks for an npm login. Each step that needs one signs in only when it runs.
   local need_login="npm login, then rerun the wizard for npm trusted publishing"
+  local published=0
+  public_doc >/dev/null && published=1
+  if (( published )); then
+    ok "$NPM_PACKAGE is already published on npm."
+    if [[ -n $UNDEPRECATED ]]; then
+      note "  Left to do: deprecate the placeholder $UNDEPRECATED, and check the trusted publisher."
+    else
+      note "  Left to do: check that release.yml is a trusted publisher that may publish."
+    fi
+    note "  That needs an npm login."
+    if ! confirm "Run this step anyway?"; then
+      SKIPPED+=("Check $NPM_PACKAGE's trusted publisher: npm trust list $NPM_PACKAGE --json")
+      return
+    fi
+  else
+    say "$NPM_PACKAGE isn't published on npm yet."
+  fi
 
   # 1. A placeholder, so the package exists.
-  if public_doc >/dev/null; then
-    ok "$NPM_PACKAGE is public on npm"
-  else
+  if (( ! published )); then
     say "npm only lets a package that exists have a trusted publisher. The wizard can publish a"
     say "placeholder, 0.0.0-alpha.0 under @alpha, that's below any version the kit will make."
     note "  It's an empty package.json and README, built in a temporary folder."
