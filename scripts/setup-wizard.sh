@@ -495,15 +495,15 @@ check_8() {
 # publishers without signing in, so check_9 trusts a record of the stage's last
 # successful check.
 #
-# Placeholders are 0.0.0 prereleases. npm makes 0.0.0-stage itself when a name
-# is first published; it can't be deprecated, so it's left out.
+# Placeholders are 0.0.0 prereleases, including the 0.0.0-stage version npm
+# adds to some new packages.
 # The package's public registry document, fetched without credentials, so it
 # fails for a package that doesn't exist or isn't public.
 public_doc() { curl -fsS "https://registry.npmjs.org/${NPM_PACKAGE/\//%2f}" 2>/dev/null; }
 UNDEPRECATED=""
 placeholders() { # placeholders: undeprecated placeholder versions, one per line
   public_doc | jq -r '.versions[]
-    | select((.version | startswith("0.0.0-")) and .version != "0.0.0-stage" and (.deprecated // "") == "")
+    | select((.version | startswith("0.0.0-")) and (.deprecated // "") == "")
     | .version'
 }
 check_9() {
@@ -658,6 +658,7 @@ stage_6() {
     SKIPPED+=("npm dist-tag rm $NPM_PACKAGE main")
     return
   fi
+  npm_login || { SKIPPED+=("$NEED_LOGIN"); return; }
   if npm dist-tag rm "$NPM_PACKAGE" main; then
     ok "@main removed"
   else
@@ -717,6 +718,17 @@ stage_8() {
 # The trusted publisher records, from npm trust list's JSON. npm prints its
 # sign-in prompt first, so everything before the first line that opens JSON
 # is dropped.
+# npm_login makes sure npm has a live session before a command that needs one.
+# Without it npm doesn't offer to sign in: trust list fails with E401 and
+# deprecate with a misleading E404. The browser prompts npm shows on top of a
+# session are its two-factor check, not a sign-in.
+npm_login() {
+  npm whoami >/dev/null 2>&1 && return 0
+  say "npm isn't signed in on this machine (or its session expired). npm login opens a browser."
+  confirm "Run npm login now?" && npm login && npm whoami >/dev/null 2>&1
+}
+NEED_LOGIN="npm login, then rerun the wizard"
+
 trust_records() {
   sed -n '/^[[{]/,$p' | jq -s '[.[] | if type == "array" then .[] else . end | select(type == "object" and has("permissions"))]' 2>/dev/null
 }
@@ -753,8 +765,8 @@ stage_9() {
     check_9
     [[ $STATUS == todo ]] || { ok "$DETAIL"; return; }
   fi
-  # Whether it's published is checked without credentials. The npm commands
-  # below ask you to authenticate in a browser themselves, each time.
+  # Whether it's published is checked without credentials, so a skipped step
+  # never asks for an npm sign-in.
   local published=0
   public_doc >/dev/null && published=1
   if (( published )); then
@@ -764,7 +776,7 @@ stage_9() {
     else
       note "  Left to do: check that release.yml is a trusted publisher that may publish."
     fi
-    note "  npm asks you to authenticate in a browser along the way."
+    note "  That needs an npm sign-in, and npm may ask you to confirm in a browser."
     if ! confirm "Run this step anyway?"; then
       SKIPPED+=("Check $NPM_PACKAGE's trusted publisher: npm trust list $NPM_PACKAGE --json")
       return
@@ -788,6 +800,7 @@ stage_9() {
       SKIPPED+=("Make $NPM_PACKAGE public on npm")
       return
     fi
+    npm_login || { SKIPPED+=("$NEED_LOGIN"); return; }
     local dir
     dir=$(mktemp -d)
     jq -n --arg name "$NPM_PACKAGE" --arg repo "$REPO" '{name: $name, version: "0.0.0-alpha.0",
@@ -802,32 +815,37 @@ stage_9() {
     ok "published $NPM_PACKAGE@0.0.0-alpha.0"
   fi
 
-  # 2. Deprecate it. Right after a first publish, npm answers 404 until it has
-  # processed the package, and E422 once a version is already deprecated, so
-  # the registry is asked again rather than trusting npm deprecate's exit code.
+  # 2. Deprecate it. npm deprecate answers 404 when its session has expired, and
+  # E422 once a version is already deprecated, so after a failure the wizard
+  # checks the sign-in and the registry rather than trusting the exit code.
   local version tries
   for version in $(placeholders); do
     if ! confirm "Deprecate $NPM_PACKAGE@$version?"; then
       SKIPPED+=("npm deprecate $NPM_PACKAGE@$version \"Placeholder to set up trusted publishing. Use a later version.\"")
       continue
     fi
+    npm_login || { SKIPPED+=("$NEED_LOGIN"); return; }
     tries=0
     until npm deprecate "$NPM_PACKAGE@$version" "Placeholder to set up trusted publishing. Use a later version." ||
         ! placeholders | grep -qx "$version"; do
+      if ! npm whoami >/dev/null 2>&1; then
+        npm_login || { SKIPPED+=("$NEED_LOGIN"); return; }
+        continue
+      fi
       tries=$((tries + 1))
-      if (( tries >= 6 )); then
-        warn "npm still refuses. Try again later: the registry can take a few minutes with a new package."
+      if (( tries >= 3 )); then
+        warn "npm still refuses while signed in (see its error above)."
         SKIPPED+=("npm deprecate $NPM_PACKAGE@$version \"Placeholder to set up trusted publishing. Use a later version.\"")
         continue 2
       fi
-      note "  npm may still be processing the package. Trying again in 20 seconds…"
+      note "  Signed in, so npm may still be processing a new package. Trying again in 20 seconds…"
       sleep 20
     done
     ok "$version deprecated"
   done
-  note "  npm's own 0.0.0-stage version, if listed, can't be deprecated. Nothing installs it."
 
   # 3. The trusted publisher.
+  npm_login || { SKIPPED+=("$NEED_LOGIN"); return; }
   if stage_9_publisher; then
     remember_repo NPM_TRUST_OK "$(date +%Y-%m-%d)"
     return

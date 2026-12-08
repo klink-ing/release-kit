@@ -52,7 +52,9 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
      npm deprecate <package>@0.0.0-alpha.0 "Placeholder to set up trusted publishing."
      ```
 
-     npm points `@latest` at it too; that moves at the first promotion into `stable`. Right after a first publish, `npm deprecate` can fail with a 404 until npm has processed the package, and with E422 once the version is already deprecated; check with `npm view <package>@0.0.0-alpha.0 deprecated`. npm adds a `0.0.0-stage` version of its own, which can't be deprecated and has no dist-tag, so nothing installs it.
+     npm points `@latest` at it too; that moves at the first promotion into `stable`. npm may also add a `0.0.0-stage` version of its own; deprecate it the same way.
+
+     These commands need a live `npm login` session; the browser prompts npm shows on top of one are its two-factor check, not a sign-in. Without a session, `npm trust list` fails with E401 and `npm deprecate` with a misleading 404. `npm deprecate` also fails with E422 when the version is already deprecated; check with `npm view <package>@<version> deprecated`.
    - The trusted publisher must allow `npm publish`, not only staged publishing: the kit publishes with `pnpm publish`. Set it up, then check that `permissions` includes `createPackage` (publish) and `manageDistTags` (promotions move `@beta` and `@latest`), not only `createStagedPackage`:
 
      ```sh
