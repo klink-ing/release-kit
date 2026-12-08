@@ -634,6 +634,7 @@ stage_4() {
 stage_5() {
   say "With the promotion guard required, the merge button stays shut on promotion PRs, so it"
   say "can't squash one. The check is added to the rules already required, not in place of them."
+  say "Creating a release branch skips the required checks: the guard never ran on the commit pushed."
   if ! confirm "Require the 'promotion-guard' check in ruleset $GUARD_RULESET?"; then
     SKIPPED+=("Require the promotion-guard check (Settings → Rules)")
     return
@@ -642,9 +643,11 @@ stage_5() {
     {context: "promotion-guard", integration_id: 15368} as $guard
     | {rules: (if any(.rules[]; .type == "required_status_checks")
         then [.rules[] | if .type == "required_status_checks"
-          then .parameters.required_status_checks += [$guard] else . end]
+          then .parameters.required_status_checks += [$guard]
+            | .parameters.do_not_enforce_on_create = true else . end]
         else .rules + [{type: "required_status_checks", parameters: {
-          strict_required_status_checks_policy: false, required_status_checks: [$guard]}}] end)}' |
+          strict_required_status_checks_policy: false, do_not_enforce_on_create: true,
+          required_status_checks: [$guard]}}] end)}' |
     gh api -X PUT "repos/$REPO/rulesets/$GUARD_RULESET" --input - >/dev/null
   ok "promotion-guard is required"
 }
