@@ -230,9 +230,10 @@ ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/release-kit/wizard.env"
 mkdir -p "$(dirname "$ENV_FILE")"
 REPO_KEY=${REPO//[^A-Za-z0-9]/_}
 
-TOTAL_STAGES=7
+TOTAL_STAGES=8
 STAGE_NAMES=("" "The release app" "Install it on $REPO" "The branch-bot environment" \
-  "Let the app past the PR rules" "Require the promotion guard" "Retire a stale dist-tag" "Docs site")
+  "Let the app past the PR rules" "Require the promotion guard" "Retire a stale dist-tag" "Docs site" \
+  "The stable branch")
 
 # ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -262,6 +263,15 @@ app_jwt() { # app_jwt <pem>
 app_get() { # app_get <pem> <api path>: GET as the app; fails unless GitHub says 2xx
   curl -fsS -H "Authorization: Bearer $(app_jwt "$1")" \
     -H "Accept: application/vnd.github+json" "https://api.github.com/$2" 2>/dev/null
+}
+# app_token prints a token for the app's installation on $REPO, to act as the app:
+# its pushes pass the PR rulesets it bypasses.
+app_token() {
+  local installation
+  installation=$(app_get "$KEY_FILE" "repos/$REPO/installation" | jq -r .id) || return 1
+  curl -fsS -X POST -H "Authorization: Bearer $(app_jwt "$KEY_FILE")" \
+    -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/app/installations/$installation/access_tokens" 2>/dev/null | jq -er .token
 }
 key_matches() { # key_matches <pem>: whether it's a live private key for the release app
   [[ -f $1 ]] && grep -q "PRIVATE KEY" "$1" 2>/dev/null || return 1
@@ -442,6 +452,35 @@ check_7() {
   if [[ -n $docs ]]; then is done "$docs"; else is todo "production should deploy from stable"; fi
 }
 
+# STABLE_AT is the commit a new stable branch starts on: the newest stable
+# release tag, or the integration branch's first commit. Not the integration
+# branch's tip: a stable branch created there would release everything on it to
+# @latest at once.
+STABLE_AT="" STABLE_AT_WHAT=""
+check_8() {
+  if gh api "repos/$REPO/branches/stable" >/dev/null 2>&1; then
+    is done "exists"
+    return
+  fi
+  local tag last
+  tag=$(gh api "repos/$REPO/tags" --paginate --jq '.[] | "\(.name)\t\(.commit.sha)"' 2>/dev/null |
+    grep -E '[0-9]+\.[0-9]+\.[0-9]+'$'\t' | sort -V -k1,1 | tail -n1) || true
+  if [[ -n $tag ]]; then
+    STABLE_AT=${tag#*$'\t'} STABLE_AT_WHAT="${tag%%$'\t'*}, the newest stable release"
+  else
+    # The last page of the integration branch's history, one commit per page.
+    last=$(gh api -i "repos/$REPO/commits?sha=$INTEGRATION&per_page=1" 2>/dev/null |
+      sed -n 's/.*[?&]page=\([0-9]*\)>; rel="last".*/\1/p' | head -n1) || true
+    STABLE_AT=$(gh api "repos/$REPO/commits?sha=$INTEGRATION&per_page=1&page=${last:-1}" --jq '.[0].sha' 2>/dev/null) || true
+    STABLE_AT_WHAT="$INTEGRATION's first commit"
+  fi
+  if [[ -z $STABLE_AT ]]; then
+    is blocked "$REPO has no $INTEGRATION branch yet"
+  else
+    is todo "missing: every release fails until it exists"
+  fi
+}
+
 # ── Stages ────────────────────────────────────────────────────────────────
 
 stage_1() {
@@ -603,6 +642,27 @@ stage_7() {
     remember_repo DOCS_DONE "${site:+Netlify $site deploys stable}${site:-deployed from stable}"
   else
     SKIPPED+=("Deploy $REPO's docs from stable")
+  fi
+}
+
+stage_8() {
+  say "semantic-release needs the stable branch on GitHub before any release, even an alpha:"
+  say "without it, every run fails with ERELEASEBRANCHES. The PR rules refuse to create it, so"
+  say "the wizard creates it as $RELEASE_APP_SLUG, which they let through."
+  note "  It starts at $STABLE_AT_WHAT (${STABLE_AT:0:7}), so it releases nothing by itself."
+  if ! confirm "Create stable there?"; then
+    SKIPPED+=("Create $REPO's stable branch at ${STABLE_AT:0:7}")
+    return
+  fi
+  need_key
+  local token
+  if token=$(app_token) && curl -fsS -X POST -H "Authorization: Bearer $token" \
+      -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPO/git/refs" \
+      -d "{\"ref\":\"refs/heads/stable\",\"sha\":\"$STABLE_AT\"}" >/dev/null; then
+    ok "stable created at ${STABLE_AT:0:7}"
+  else
+    warn "GitHub refused to create stable as the app."
+    SKIPPED+=("Create $REPO's stable branch at ${STABLE_AT:0:7}")
   fi
 }
 

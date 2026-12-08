@@ -34,13 +34,33 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 
 ## Setting up a repo
 
-`scripts/setup-wizard.sh <owner/repo> [integration branch]` walks through steps 1 to 3, and the post-merge steps for the guard check and docs site. It checks each step against GitHub and npm first and skips the ones already done, so it can be run again after merging. It remembers the app's IDs and the path to its private key (not the key), and finds a key in `~/Downloads` by itself. `--check` prints what's done and exits; `--redo` runs every step.
+`scripts/setup-wizard.sh <owner/repo> [integration branch]` walks through steps 1 to 3, the post-merge steps for the guard check and docs site, and creates `stable` (step 3). It checks each step against GitHub and npm first and skips the ones already done, so it can be run again after merging. It remembers the app's IDs and the path to its private key (not the key), and finds a key in `~/Downloads` by itself. `--check` prints what's done and exits; `--redo` runs every step.
 
 1. **The release app:** one GitHub App, set to be installable on any account and installed on every repo that uses the kit. Repository permissions: Contents and Workflows read and write (it pushes release branches, and promoted commits can change workflow files); Metadata read. It needs no webhook. Everything else the workflows do uses `GITHUB_TOKEN`.
 2. **The `branch-bot` environment** in each repo: deployment branches limited to the integration branch, `beta` and `stable`; variable `RELEASE_BOT_CLIENT_ID` (the app's client ID); secret `RELEASE_BOT_PRIVATE_KEY` (a private key for the app). Only jobs in this environment can read the key, and only from those branches.
-3. **Rulesets.** "Require PR" covers the integration branch, `beta` and `stable`, with the release app as its only bypass actor. Require the `promotion-guard` check once all three branches have the workflow. Branch-name rulesets need the three release branches exempt.
+3. **Rulesets and `stable`.** "Require PR" covers the integration branch, `beta` and `stable`, with the release app as its only bypass actor. Require the `promotion-guard` check once all three branches have the workflow. Branch-name rulesets need the three release branches exempt.
+
+   `stable` has to exist before the first release, even an alpha: it's the config's only non-prerelease branch, and without it every run fails with `ERELEASEBRANCHES`. Start it at the newest stable release tag, or at the integration branch's first commit if there isn't one, never at the tip, which would release everything there to `@latest` at once. The PR ruleset refuses to create it, so the wizard creates it as the release app.
 4. **Repo settings:** squash merging only (no merge commits or rebase), auto-merge on.
-5. **Publishing.** On npm, the package's trusted publisher is the repo's own `.github/workflows/release.yml`. npm checks the calling workflow's file name, which stays the same when the publish runs in a kit action. To publish to GitHub Packages instead:
+5. **Publishing.** On npm, the package's trusted publisher is the repo's own `.github/workflows/release.yml`. npm checks the calling workflow's file name, which stays the same when the publish runs in a kit action.
+
+   - npm only lets you add a trusted publisher to a package that exists. For a new package, publish a placeholder by hand first, below any version the kit will make, then deprecate it:
+
+     ```sh
+     npm version 0.0.0-alpha.0 --no-git-tag-version
+     npm publish --tag alpha --access public
+     npm deprecate <package>@0.0.0-alpha.0 "Placeholder to set up trusted publishing."
+     ```
+
+     npm points `@latest` at it too; that moves at the first promotion into `stable`.
+   - The trusted publisher must allow `npm publish`, not only staged publishing: the kit publishes with `pnpm publish`. Set it up, then check that the permissions list more than `createStagedPackage`:
+
+     ```sh
+     npm trust github <package> --repo <owner/repo> --file release.yml --allow-publish
+     npm trust list <package> --json
+     ```
+
+   To publish to GitHub Packages instead:
    - Scaffold with `--registry github`. `release.yml` then gives the job `packages: write` in place of `id-token: write`, and passes the job's `GITHUB_TOKEN` to the release action as `registry-token`.
    - Set `publishConfig.registry` to `https://npm.pkg.github.com` in the package's `package.json`. The package's scope must be the repo owner's name.
    - If the package was first published from outside this repo's workflows (by hand, with a personal token), open the package's settings on GitHub, and under "Manage Actions access" give this repo the Write role. Without it, the job's token can't publish new versions.
