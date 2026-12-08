@@ -230,10 +230,10 @@ ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/release-kit/wizard.env"
 mkdir -p "$(dirname "$ENV_FILE")"
 REPO_KEY=${REPO//[^A-Za-z0-9]/_}
 
-TOTAL_STAGES=8
+TOTAL_STAGES=9
 STAGE_NAMES=("" "The release app" "Install it on $REPO" "The branch-bot environment" \
   "Let the app past the PR rules" "Require the promotion guard" "Retire a stale dist-tag" "Docs site" \
-  "The stable branch")
+  "The stable branch" "npm trusted publishing")
 
 # ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -423,10 +423,19 @@ check_5() {
   fi
 }
 
+# NPM_PACKAGE is the package's name, - for none, or empty when unknown.
 NPM_PACKAGE=""
-check_6() {
+find_package() {
   NPM_PACKAGE=$(repo_saved NPM_PACKAGE)
   [[ -n $NPM_PACKAGE ]] || NPM_PACKAGE=$(detect_package)
+}
+ask_package() {
+  ask NPM_PACKAGE "npm package name (blank if it isn't published):"
+  remember_repo NPM_PACKAGE "${NPM_PACKAGE:--}"
+}
+
+check_6() {
+  find_package
   if [[ -z $NPM_PACKAGE ]]; then
     is todo "which npm package?"
     return
@@ -478,6 +487,46 @@ check_8() {
     is blocked "$REPO has no $INTEGRATION branch yet"
   else
     is todo "missing: every release fails until it exists"
+  fi
+}
+
+# npm only lets a package that exists have a trusted publisher, so a new package
+# gets a deprecated placeholder first. npm can't be asked about trusted
+# publishers without signing in, so check_9 trusts a record of the stage's last
+# successful check.
+#
+# Placeholders are 0.0.0 prereleases. npm makes 0.0.0-stage itself when a name
+# is first published; it can't be deprecated, so it's left out.
+UNDEPRECATED=""
+placeholders() { # placeholders: undeprecated placeholder versions, one per line
+  curl -fsS "https://registry.npmjs.org/${NPM_PACKAGE/\//%2f}" 2>/dev/null | jq -r '.versions[]
+    | select((.version | startswith("0.0.0-")) and .version != "0.0.0-stage" and (.deprecated // "") == "")
+    | .version'
+}
+check_9() {
+  find_package
+  if [[ -z $NPM_PACKAGE ]]; then
+    is todo "which npm package?"
+    return
+  elif [[ $NPM_PACKAGE == - ]]; then
+    is done "no npm package"
+    return
+  elif gh api "repos/$REPO/contents/.github/workflows/release.yml?ref=$INTEGRATION" --jq .content 2>/dev/null |
+      base64 --decode 2>/dev/null | grep -q 'registry-token:'; then
+    is done "publishes to GitHub Packages"
+    return
+  fi
+  if ! npm view "$NPM_PACKAGE" name >/dev/null 2>&1; then
+    is todo "$NPM_PACKAGE isn't on npm yet: publish a placeholder"
+    return
+  fi
+  UNDEPRECATED=$(placeholders | paste -sd ' ' -) || UNDEPRECATED=""
+  if [[ -n $UNDEPRECATED ]]; then
+    is todo "deprecate the placeholder $UNDEPRECATED"
+  elif [[ -n $(repo_saved NPM_TRUST_OK) ]]; then
+    is done "release.yml may publish and move dist-tags (checked $(repo_saved NPM_TRUST_OK))"
+  else
+    is todo "check the trusted publisher"
   fi
 }
 
@@ -598,8 +647,7 @@ stage_5() {
 stage_6() {
   say "A repo whose prereleases went to @main before the kit can drop that tag once @alpha exists."
   if [[ -z $NPM_PACKAGE ]]; then
-    ask NPM_PACKAGE "npm package name (blank if it isn't published):"
-    remember_repo NPM_PACKAGE "${NPM_PACKAGE:--}"
+    ask_package
     check_6
     [[ $STATUS == todo ]] || { ok "$DETAIL"; return; }
   fi
@@ -607,10 +655,7 @@ stage_6() {
     SKIPPED+=("npm dist-tag rm $NPM_PACKAGE main")
     return
   fi
-  if ! npm whoami >/dev/null 2>&1; then
-    say "npm isn't logged in on this machine. npm login opens a browser to sign in."
-    confirm "Run npm login now?" && npm login || true
-  fi
+  npm_login || true
   if npm dist-tag rm "$NPM_PACKAGE" main; then
     ok "@main removed"
   else
@@ -639,7 +684,8 @@ stage_7() {
     note "  Docs deployed by a workflow: change its trigger to push on stable."
   fi
   if confirm "Done?"; then
-    remember_repo DOCS_DONE "${site:+Netlify $site deploys stable}${site:-deployed from stable}"
+    if [[ -n $site ]]; then remember_repo DOCS_DONE "Netlify $site deploys stable"
+    else remember_repo DOCS_DONE "deployed from stable"; fi
   else
     SKIPPED+=("Deploy $REPO's docs from stable")
   fi
@@ -663,6 +709,119 @@ stage_8() {
   else
     warn "GitHub refused to create stable as the app."
     SKIPPED+=("Create $REPO's stable branch at ${STABLE_AT:0:7}")
+  fi
+}
+
+npm_login() {
+  npm whoami >/dev/null 2>&1 && return 0
+  say "npm isn't logged in on this machine. npm login opens a browser to sign in."
+  confirm "Run npm login now?" && npm login
+}
+
+# The trusted publisher records, from npm trust list's JSON. npm prints its
+# sign-in prompt first, so everything before the first line that opens JSON
+# is dropped.
+trust_records() {
+  sed -n '/^[[{]/,$p' | jq -s '[.[] | if type == "array" then .[] else . end | select(type == "object" and has("permissions"))]' 2>/dev/null
+}
+
+stage_9_publisher() {
+  local out records
+  say "Checking $NPM_PACKAGE's trusted publishers. npm may ask you to sign in in a browser."
+  out=$(npm trust list "$NPM_PACKAGE" --json | tee /dev/tty) || true
+  printf '\n'
+  records=$(trust_records <<<"$out") || records=""
+  if [[ -z $records ]]; then
+    warn "Couldn't read npm trust list's output."
+    confirm "Does a record for $REPO and release.yml include createPackage and manageDistTags?" && return 0
+    return 1
+  fi
+  if jq -e --arg repo "$REPO" 'any(.[]; .repository == $repo and .file == "release.yml"
+      and (.permissions | index("createPackage") and index("manageDistTags")))' <<<"$records" >/dev/null; then
+    ok "$REPO's release.yml may publish (createPackage) and move dist-tags (manageDistTags)"
+    return 0
+  fi
+  if jq -e --arg repo "$REPO" 'any(.[]; .repository == $repo and .file == "release.yml")' <<<"$records" >/dev/null; then
+    warn "release.yml is a trusted publisher, but it may not publish or move dist-tags. Staged publishing alone isn't enough:"
+    note "  the kit publishes with pnpm publish, and promotions move @beta and @latest."
+  else
+    warn "$REPO's release.yml isn't a trusted publisher of $NPM_PACKAGE yet."
+  fi
+  return 1
+}
+
+stage_9() {
+  say "The release workflow publishes with npm trusted publishing (OIDC), so no npm token is stored."
+  if [[ -z $NPM_PACKAGE ]]; then
+    ask_package
+    check_9
+    [[ $STATUS == todo ]] || { ok "$DETAIL"; return; }
+  fi
+  npm_login || { SKIPPED+=("npm login, then rerun the wizard for npm trusted publishing"); return; }
+
+  # 1. A placeholder, so the package exists.
+  if ! npm view "$NPM_PACKAGE" name >/dev/null 2>&1; then
+    say "npm only lets a package that exists have a trusted publisher. The wizard can publish a"
+    say "placeholder, 0.0.0-alpha.0 under @alpha, that's below any version the kit will make."
+    note "  It's an empty package.json and README, built in a temporary folder."
+    note "  npm also points @latest at it, until the first promotion into stable."
+    if ! confirm "Publish $NPM_PACKAGE@0.0.0-alpha.0?"; then
+      SKIPPED+=("Publish a placeholder $NPM_PACKAGE@0.0.0-alpha.0 (see the README's Publishing step)")
+      return
+    fi
+    local dir
+    dir=$(mktemp -d)
+    jq -n --arg name "$NPM_PACKAGE" --arg repo "$REPO" '{name: $name, version: "0.0.0-alpha.0",
+      description: "Placeholder to set up trusted publishing. Use a later version.",
+      repository: {type: "git", url: "git+https://github.com/\($repo).git"}}' >"$dir/package.json"
+    printf '# %s\n\nPlaceholder to set up trusted publishing. Use a later version.\n' "$NPM_PACKAGE" >"$dir/README.md"
+    if ! (cd "$dir" && npm publish --tag alpha --access public); then
+      warn "npm refused the placeholder (see its error above)."
+      SKIPPED+=("Publish a placeholder $NPM_PACKAGE@0.0.0-alpha.0")
+      return
+    fi
+    ok "published $NPM_PACKAGE@0.0.0-alpha.0"
+  fi
+
+  # 2. Deprecate it. Right after a first publish, npm answers 404 until it has
+  # processed the package, and E422 once a version is already deprecated, so
+  # the registry is asked again rather than trusting npm deprecate's exit code.
+  local version tries
+  for version in $(placeholders); do
+    if ! confirm "Deprecate $NPM_PACKAGE@$version?"; then
+      SKIPPED+=("npm deprecate $NPM_PACKAGE@$version \"Placeholder to set up trusted publishing. Use a later version.\"")
+      continue
+    fi
+    tries=0
+    until npm deprecate "$NPM_PACKAGE@$version" "Placeholder to set up trusted publishing. Use a later version." ||
+        ! placeholders | grep -qx "$version"; do
+      tries=$((tries + 1))
+      if (( tries >= 6 )); then
+        warn "npm still refuses. Try again later: the registry can take a few minutes with a new package."
+        SKIPPED+=("npm deprecate $NPM_PACKAGE@$version \"Placeholder to set up trusted publishing. Use a later version.\"")
+        continue 2
+      fi
+      note "  npm may still be processing the package. Trying again in 20 seconds…"
+      sleep 20
+    done
+    ok "$version deprecated"
+  done
+  note "  npm's own 0.0.0-stage version, if listed, can't be deprecated. Nothing installs it."
+
+  # 3. The trusted publisher.
+  if stage_9_publisher; then
+    remember_repo NPM_TRUST_OK "$(date +%Y-%m-%d)"
+    return
+  fi
+  if ! confirm "Set release.yml as a trusted publisher that may publish (npm trust github … --allow-publish)?"; then
+    SKIPPED+=("npm trust github $NPM_PACKAGE --repo $REPO --file release.yml --allow-publish")
+    return
+  fi
+  if npm trust github "$NPM_PACKAGE" --repo "$REPO" --file release.yml --allow-publish && stage_9_publisher; then
+    remember_repo NPM_TRUST_OK "$(date +%Y-%m-%d)"
+  else
+    warn "The trusted publisher still isn't right (see npm's output above)."
+    SKIPPED+=("npm trust github $NPM_PACKAGE --repo $REPO --file release.yml --allow-publish, then npm trust list $NPM_PACKAGE --json")
   fi
 }
 
