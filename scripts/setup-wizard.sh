@@ -425,9 +425,11 @@ check_5() {
 
 # NPM_PACKAGE is the package's name, - for none, or empty when unknown.
 NPM_PACKAGE=""
+# The package detected from the repo wins over a saved answer, which may date
+# from before the kit's release.yml was merged.
 find_package() {
-  NPM_PACKAGE=$(repo_saved NPM_PACKAGE)
-  [[ -n $NPM_PACKAGE ]] || NPM_PACKAGE=$(detect_package)
+  NPM_PACKAGE=$(detect_package)
+  [[ -n $NPM_PACKAGE ]] || NPM_PACKAGE=$(repo_saved NPM_PACKAGE)
 }
 ask_package() {
   ask NPM_PACKAGE "npm package name (blank if it isn't published):"
