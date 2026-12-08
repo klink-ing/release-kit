@@ -658,12 +658,11 @@ stage_6() {
     SKIPPED+=("npm dist-tag rm $NPM_PACKAGE main")
     return
   fi
-  npm_login || true
   if npm dist-tag rm "$NPM_PACKAGE" main; then
     ok "@main removed"
   else
     warn "Couldn't remove @main (see npm's error above)."
-    SKIPPED+=("npm login, then npm dist-tag rm $NPM_PACKAGE main")
+    SKIPPED+=("npm dist-tag rm $NPM_PACKAGE main")
   fi
 }
 
@@ -715,12 +714,6 @@ stage_8() {
   fi
 }
 
-npm_login() {
-  npm whoami >/dev/null 2>&1 && return 0
-  say "npm isn't logged in on this machine. npm login opens a browser to sign in."
-  confirm "Run npm login now?" && npm login
-}
-
 # The trusted publisher records, from npm trust list's JSON. npm prints its
 # sign-in prompt first, so everything before the first line that opens JSON
 # is dropped.
@@ -760,9 +753,8 @@ stage_9() {
     check_9
     [[ $STATUS == todo ]] || { ok "$DETAIL"; return; }
   fi
-  # Whether it's published is checked without credentials, before anything
-  # asks for an npm login. Each step that needs one signs in only when it runs.
-  local need_login="npm login, then rerun the wizard for npm trusted publishing"
+  # Whether it's published is checked without credentials. The npm commands
+  # below ask you to authenticate in a browser themselves, each time.
   local published=0
   public_doc >/dev/null && published=1
   if (( published )); then
@@ -772,7 +764,7 @@ stage_9() {
     else
       note "  Left to do: check that release.yml is a trusted publisher that may publish."
     fi
-    note "  That needs an npm login."
+    note "  npm asks you to authenticate in a browser along the way."
     if ! confirm "Run this step anyway?"; then
       SKIPPED+=("Check $NPM_PACKAGE's trusted publisher: npm trust list $NPM_PACKAGE --json")
       return
@@ -791,7 +783,6 @@ stage_9() {
       SKIPPED+=("Publish a placeholder $NPM_PACKAGE@0.0.0-alpha.0 (see the README's Publishing step)")
       return
     fi
-    npm_login || { SKIPPED+=("$need_login"); return; }
     if npm view "$NPM_PACKAGE" name >/dev/null 2>&1; then
       warn "$NPM_PACKAGE exists but isn't public. Make it public on npmjs.com, or publish a public version."
       SKIPPED+=("Make $NPM_PACKAGE public on npm")
@@ -820,7 +811,6 @@ stage_9() {
       SKIPPED+=("npm deprecate $NPM_PACKAGE@$version \"Placeholder to set up trusted publishing. Use a later version.\"")
       continue
     fi
-    npm_login || { SKIPPED+=("$need_login"); return; }
     tries=0
     until npm deprecate "$NPM_PACKAGE@$version" "Placeholder to set up trusted publishing. Use a later version." ||
         ! placeholders | grep -qx "$version"; do
@@ -838,7 +828,6 @@ stage_9() {
   note "  npm's own 0.0.0-stage version, if listed, can't be deprecated. Nothing installs it."
 
   # 3. The trusted publisher.
-  npm_login || { SKIPPED+=("$need_login"); return; }
   if stage_9_publisher; then
     remember_repo NPM_TRUST_OK "$(date +%Y-%m-%d)"
     return
