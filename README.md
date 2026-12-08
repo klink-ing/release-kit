@@ -34,7 +34,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
 
 ## Setting up a repo
 
-`scripts/setup-wizard.sh <owner/repo> [integration branch]` walks through steps 1 to 3, the post-merge steps for the guard check and docs site, and creates `stable` (step 3). It checks each step against GitHub and npm first and skips the ones already done, so it can be run again after merging. It remembers the app's IDs and the path to its private key (not the key), and finds a key in `~/Downloads` by itself. `--check` prints what's done and exits; `--redo` runs every step.
+`scripts/setup-wizard.sh <owner/repo> [integration branch]` walks through steps 1 to 3, the post-merge steps for the guard check and docs site, creates `stable` (step 3), and sets up npm (step 5): it publishes and deprecates the placeholder and checks the trusted publisher's permissions. It checks each step against GitHub and npm first and skips the ones already done, so it can be run again after merging. It remembers the app's IDs and the path to its private key (not the key), and finds a key in `~/Downloads` by itself. `--check` prints what's done and exits; `--redo` runs every step.
 
 1. **The release app:** one GitHub App, set to be installable on any account and installed on every repo that uses the kit. Repository permissions: Contents and Workflows read and write (it pushes release branches, and promoted commits can change workflow files); Metadata read. It needs no webhook. Everything else the workflows do uses `GITHUB_TOKEN`.
 2. **The `branch-bot` environment** in each repo: deployment branches limited to the integration branch, `beta` and `stable`; variable `RELEASE_BOT_CLIENT_ID` (the app's client ID); secret `RELEASE_BOT_PRIVATE_KEY` (a private key for the app). Only jobs in this environment can read the key, and only from those branches.
@@ -52,7 +52,9 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
      npm deprecate <package>@0.0.0-alpha.0 "Placeholder to set up trusted publishing."
      ```
 
-     npm points `@latest` at it too; that moves at the first promotion into `stable`.
+     npm points `@latest` at it too; that moves at the first promotion into `stable`. npm may also add a `0.0.0-stage` version of its own; deprecate it the same way.
+
+     These commands need a live `npm login` session; the browser prompts npm shows on top of one are its two-factor check, not a sign-in. Without a session, `npm trust list` fails with E401 and `npm deprecate` with a misleading 404. `npm deprecate` also fails with E422 when the version is already deprecated; check with `npm view <package>@<version> deprecated`.
    - The trusted publisher must allow `npm publish`, not only staged publishing: the kit publishes with `pnpm publish`. Set it up, then check that `permissions` includes `createPackage` (publish) and `manageDistTags` (promotions move `@beta` and `@latest`), not only `createStagedPackage`:
 
      ```sh
