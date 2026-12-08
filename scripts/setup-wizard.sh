@@ -497,9 +497,12 @@ check_8() {
 #
 # Placeholders are 0.0.0 prereleases. npm makes 0.0.0-stage itself when a name
 # is first published; it can't be deprecated, so it's left out.
+# The package's public registry document, fetched without credentials, so it
+# fails for a package that doesn't exist or isn't public.
+public_doc() { curl -fsS "https://registry.npmjs.org/${NPM_PACKAGE/\//%2f}" 2>/dev/null; }
 UNDEPRECATED=""
 placeholders() { # placeholders: undeprecated placeholder versions, one per line
-  curl -fsS "https://registry.npmjs.org/${NPM_PACKAGE/\//%2f}" 2>/dev/null | jq -r '.versions[]
+  public_doc | jq -r '.versions[]
     | select((.version | startswith("0.0.0-")) and .version != "0.0.0-stage" and (.deprecated // "") == "")
     | .version'
 }
@@ -516,8 +519,8 @@ check_9() {
     is done "publishes to GitHub Packages"
     return
   fi
-  if ! npm view "$NPM_PACKAGE" name >/dev/null 2>&1; then
-    is todo "$NPM_PACKAGE isn't on npm yet: publish a placeholder"
+  if ! public_doc >/dev/null; then
+    is todo "$NPM_PACKAGE isn't public on npm yet: publish a placeholder"
     return
   fi
   UNDEPRECATED=$(placeholders | paste -sd ' ' -) || UNDEPRECATED=""
@@ -757,16 +760,26 @@ stage_9() {
     check_9
     [[ $STATUS == todo ]] || { ok "$DETAIL"; return; }
   fi
-  npm_login || { SKIPPED+=("npm login, then rerun the wizard for npm trusted publishing"); return; }
+  # Each step that needs npm's credentials signs in only when it runs, so a
+  # package that's already public goes straight to the trusted publisher check.
+  local need_login="npm login, then rerun the wizard for npm trusted publishing"
 
   # 1. A placeholder, so the package exists.
-  if ! npm view "$NPM_PACKAGE" name >/dev/null 2>&1; then
+  if public_doc >/dev/null; then
+    ok "$NPM_PACKAGE is public on npm"
+  else
     say "npm only lets a package that exists have a trusted publisher. The wizard can publish a"
     say "placeholder, 0.0.0-alpha.0 under @alpha, that's below any version the kit will make."
     note "  It's an empty package.json and README, built in a temporary folder."
     note "  npm also points @latest at it, until the first promotion into stable."
     if ! confirm "Publish $NPM_PACKAGE@0.0.0-alpha.0?"; then
       SKIPPED+=("Publish a placeholder $NPM_PACKAGE@0.0.0-alpha.0 (see the README's Publishing step)")
+      return
+    fi
+    npm_login || { SKIPPED+=("$need_login"); return; }
+    if npm view "$NPM_PACKAGE" name >/dev/null 2>&1; then
+      warn "$NPM_PACKAGE exists but isn't public. Make it public on npmjs.com, or publish a public version."
+      SKIPPED+=("Make $NPM_PACKAGE public on npm")
       return
     fi
     local dir
@@ -792,6 +805,7 @@ stage_9() {
       SKIPPED+=("npm deprecate $NPM_PACKAGE@$version \"Placeholder to set up trusted publishing. Use a later version.\"")
       continue
     fi
+    npm_login || { SKIPPED+=("$need_login"); return; }
     tries=0
     until npm deprecate "$NPM_PACKAGE@$version" "Placeholder to set up trusted publishing. Use a later version." ||
         ! placeholders | grep -qx "$version"; do
@@ -809,6 +823,7 @@ stage_9() {
   note "  npm's own 0.0.0-stage version, if listed, can't be deprecated. Nothing installs it."
 
   # 3. The trusted publisher.
+  npm_login || { SKIPPED+=("$need_login"); return; }
   if stage_9_publisher; then
     remember_repo NPM_TRUST_OK "$(date +%Y-%m-%d)"
     return
