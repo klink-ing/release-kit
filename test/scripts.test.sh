@@ -242,6 +242,135 @@ check "a draft is refused" grep -q "is a draft" <<<"$out"
 out=$(PR_JSON=$(pr_json OPEN false true) find_pr)
 check "a fork's PR is refused" grep -q "comes from a fork" <<<"$out"
 
+echo "# setup wizard: the PR rulesets on the release branches"
+# Stubs for the wizard's tools. gh serves GitHub's API from files under $gh:
+# rulesets/<id>.json, and other paths as files named after the path. It works
+# out rules/branches/<branch> from the rulesets the way GitHub does for exact
+# refs, ~ALL and ~DEFAULT_BRANCH (main), and a PUT to a ruleset merges into it.
+gh=$work/gh
+mkdir -p "$work/wizbin"
+cat >"$work/wizbin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "variable get") echo Iv1.client; exit 0 ;;
+  "secret list") echo RELEASE_BOT_PRIVATE_KEY; exit 0 ;;
+esac
+shift # api
+method=GET path="" filter=""
+while (($#)); do
+  case $1 in
+    -X) method=$2; shift ;;
+    --jq) filter=$2; shift ;;
+    -f | -F | --input) shift ;;
+    -i | --paginate) ;;
+    *) path=$1 ;;
+  esac
+  shift
+done
+rulesets() { cat "$GH_DIR"/rulesets/*.json 2>/dev/null | jq -s .; }
+case $path in
+  repos/*/rulesets)
+    body=$(rulesets) ;;
+  repos/*/rulesets/*)
+    file=$GH_DIR/rulesets/${path##*/}.json
+    if [[ $method == PUT ]]; then
+      jq -s '.[0] * .[1]' "$file" - >"$file.new" && mv "$file.new" "$file"
+      exit 0
+    fi
+    body=$(cat "$file") ;;
+  repos/*/rules/branches/*)
+    body=$(rulesets | jq --arg b "${path##*/}" '[.[] | select(.enforcement == "active") | . as $rs
+      | select(any(.conditions.ref_name.include[];
+          . == "~ALL" or . == "refs/heads/\($b)" or (. == "~DEFAULT_BRANCH" and $b == "main")))
+      | .rules[] | . + {ruleset_id: $rs.id}]') ;;
+  *)
+    [[ $method == GET ]] || { cat >/dev/null; exit 0; }
+    file=$GH_DIR/${path//[\/?=&]/_}
+    [[ -f $file ]] || exit 1
+    body=$(cat "$file") ;;
+esac
+if [[ -n $filter ]]; then jq -r "$filter" <<<"$body"; else echo "$body"; fi
+STUB
+printf '#!/usr/bin/env bash\necho %s\n' "'{\"id\":123}'" >"$work/wizbin/curl"
+printf '#!/usr/bin/env bash\ncat >/dev/null\nprintf sig\n' >"$work/wizbin/openssl"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$work/wizbin/npm"
+chmod +x "$work/wizbin"/*
+
+pr_rule='{"type":"pull_request"}'
+guard_rule='{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"promotion-guard"}]}}'
+# ruleset <id> <name> <includes, JSON> <rules, JSON>: a ruleset the app bypasses.
+ruleset() {
+  jq -n --argjson id "$1" --arg name "$2" --argjson include "$3" --argjson rules "$4" '{id: $id, name: $name,
+    target: "branch", source_type: "Repository", enforcement: "active",
+    conditions: {ref_name: {include: $include, exclude: ["refs/heads/old"]}}, rules: $rules,
+    bypass_actors: [{actor_id: 123, actor_type: "Integration", bypass_mode: "always"}]}' \
+    >"$gh/rulesets/$1.json"
+}
+# wizard_repo: o/r with steps 1-3 and 6-9 done, stable created, the kit's
+# workflows merged (so step 5 runs) and no rulesets yet.
+wizard_repo() {
+  rm -rf "$gh" "$work/config"
+  mkdir -p "$gh/rulesets" "$work/config/release-kit"
+  echo '{"id":123}' >"$gh/apps_release-bot"
+  echo '{"branch_policies":[{"name":"main"},{"name":"beta"},{"name":"stable"}]}' \
+    >"$gh/repos_o_r_environments_branch-bot_deployment-branch-policies"
+  echo '{}' >"$gh/repos_o_r_branches_stable"
+  echo '{}' >"$gh/repos_o_r_contents_.github_workflows_promotion-guard.yml_ref_main"
+  echo "-----BEGIN PRIVATE KEY-----" >"$work/key.pem"
+  printf '%s\n' RELEASE_APP_ID=123 RELEASE_APP_CLIENT_ID=Iv1.client RELEASE_APP_SLUG=release-bot \
+    "RELEASE_APP_KEY_FILE=$work/key.pem" NPM_PACKAGE__o_r=- DOCS_DONE__o_r=done \
+    >"$work/config/release-kit/wizard.env"
+}
+wizard() {
+  (PATH="$work/wizbin:$PATH" GH_DIR=$gh XDG_CONFIG_HOME=$work/config \
+    "$scripts/setup-wizard.sh" o/r "$@" 2>&1)
+}
+step_line() { grep -E "^  . $1\. " <<<"$out"; }
+
+wizard_repo
+ruleset 1 "Require PR" '["~DEFAULT_BRANCH","refs/heads/stable"]' "[$pr_rule,$guard_rule]"
+out=$(wizard --check)
+check "PR rules on main and stable pass step 4" grep -q '^  ✓ 4\.' <<<"$(step_line 4)"
+check "and the guard on both passes step 5" grep -q '^  ✓ 5\.' <<<"$(step_line 5)"
+
+wizard_repo
+ruleset 1 "Require PR" '["~DEFAULT_BRANCH","refs/heads/beta"]' "[$pr_rule,$guard_rule]"
+out=$(wizard --check)
+check "stable without a PR rule leaves step 4 to do" grep -q '^  • 4\..*stable' <<<"$(step_line 4)"
+check "and stable without the guard leaves step 5 to do" grep -q '^  • 5\..*stable' <<<"$(step_line 5)"
+
+wizard_repo
+echo '{}' >"$gh/repos_o_r_branches_beta"
+ruleset 1 "Require PR" '["~DEFAULT_BRANCH","refs/heads/stable"]' "[$pr_rule,$guard_rule]"
+out=$(wizard --check)
+check "a beta branch without a PR rule leaves step 4 to do" grep -q '^  • 4\..*beta' <<<"$(step_line 4)"
+
+wizard_repo
+ruleset 1 "Require PR" '["~ALL"]' "[$pr_rule]"
+ruleset 2 "Checks" '["~DEFAULT_BRANCH"]' "[$guard_rule]"
+out=$(wizard --check)
+check "the guard required on main alone leaves step 5 to do" grep -q '^  • 5\..*stable' <<<"$(step_line 5)"
+
+wizard_repo
+rm "$gh/repos_o_r_contents_.github_workflows_promotion-guard.yml_ref_main"
+ruleset 1 "Require PR" '["~DEFAULT_BRANCH"]' "[$pr_rule]"
+out=$(printf '\ny\n\n' | wizard)
+has() { jq -e "$1" "$gh/rulesets/$2.json" >/dev/null; } # has <jq condition> <ruleset id>
+check "step 4 adds stable to Require PR" \
+  has '.conditions.ref_name == {include: ["~DEFAULT_BRANCH", "refs/heads/stable"], exclude: ["refs/heads/old"]}' 1
+check "and then passes" grep -q '^  ✓ 4\.' <<<"$(step_line 4 | tail -n1)"
+
+wizard_repo
+ruleset 1 "Require PR" '["~DEFAULT_BRANCH"]' "[$pr_rule,$guard_rule]"
+ruleset 2 "Require 1 Approval" '["refs/heads/stable"]' "[$pr_rule]"
+out=$(printf '\ny\n\n' | wizard)
+check "step 5 adds stable to the ruleset that requires the guard" \
+  has '.conditions.ref_name.include == ["~DEFAULT_BRANCH", "refs/heads/stable"]' 1
+check "without requiring the guard twice" \
+  has '[.rules[].parameters.required_status_checks[]?] | length == 1' 1
+check "and then passes" grep -q '^  ✓ 5\.' <<<"$(step_line 5 | tail -n1)"
+
 echo
 echo "$passed passed, $failed failed"
 [[ $failed -eq 0 ]]
