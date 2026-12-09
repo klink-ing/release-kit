@@ -55,7 +55,7 @@ Why it works this way, and what was considered instead: [ADR 0001](docs/adr/0001
      npm points `@latest` at it too; that moves at the first promotion into `stable`. npm may also add a `0.0.0-stage` version of its own; deprecate it the same way.
 
      These commands need a live `npm login` session; the browser prompts npm shows on top of one are its two-factor check, not a sign-in. Without a session, `npm trust list` fails with E401 and `npm deprecate` with a misleading 404. `npm deprecate` also fails with E422 when the version is already deprecated; check with `npm view <package>@<version> deprecated`.
-   - The trusted publisher must allow `npm publish`, not only staged publishing: the kit publishes with `pnpm publish`. Set it up, then check that `permissions` includes `createPackage` (publish) and `manageDistTags` (promotions move `@beta` and `@latest`), not only `createStagedPackage`:
+   - The trusted publisher must allow `npm publish`, not only staged publishing: the kit publishes with `pnpm publish`. Set it up, then check that `permissions` includes `createPackage` (publish), not only `createStagedPackage`. That's all a promotion needs too: it publishes a new version under `@beta` or `@latest` rather than moving a tag:
 
      ```sh
      npm trust github <package> --repo <owner/repo> --file release.yml --allow-publish

@@ -584,7 +584,7 @@ check_9_one() {
   if [[ -n $UNDEPRECATED ]]; then
     is todo "deprecate the placeholder $UNDEPRECATED"
   elif [[ -n $(repo_saved "$(trust_key)") ]]; then
-    is done "release.yml may publish $NPM_PACKAGE and move its dist-tags (checked $(repo_saved "$(trust_key)"))"
+    is done "release.yml may publish $NPM_PACKAGE (checked $(repo_saved "$(trust_key)"))"
   else
     is todo "$NPM_PACKAGE is published; check the trusted publisher"
   fi
@@ -804,17 +804,17 @@ stage_9_publisher() {
   records=$(trust_records <<<"$out") || records=""
   if [[ -z $records ]]; then
     warn "Couldn't read npm trust list's output."
-    confirm "Does a record for $REPO and release.yml include createPackage and manageDistTags?" && return 0
+    confirm "Does a record for $REPO and release.yml include createPackage?" && return 0
     return 1
   fi
   if jq -e --arg repo "$REPO" 'any(.[]; .repository == $repo and .file == "release.yml"
-      and (.permissions | index("createPackage") and index("manageDistTags")))' <<<"$records" >/dev/null; then
-    ok "$REPO's release.yml may publish (createPackage) and move dist-tags (manageDistTags)"
+      and (.permissions | index("createPackage")))' <<<"$records" >/dev/null; then
+    ok "$REPO's release.yml may publish (createPackage)"
     return 0
   fi
   if jq -e --arg repo "$REPO" 'any(.[]; .repository == $repo and .file == "release.yml")' <<<"$records" >/dev/null; then
-    warn "release.yml is a trusted publisher, but it may not publish or move dist-tags. Staged publishing alone isn't enough:"
-    note "  the kit publishes with pnpm publish, and promotions move @beta and @latest."
+    warn "release.yml is a trusted publisher, but it may not publish. Staged publishing alone isn't enough:"
+    note "  the kit publishes with pnpm publish."
   else
     warn "$REPO's release.yml isn't a trusted publisher of $NPM_PACKAGE yet."
   fi
