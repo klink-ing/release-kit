@@ -246,7 +246,8 @@ echo "# setup wizard: the PR rulesets on the release branches"
 # Stubs for the wizard's tools. gh serves GitHub's API from files under $gh:
 # rulesets/<id>.json, and other paths as files named after the path. It works
 # out rules/branches/<branch> from the rulesets the way GitHub does for exact
-# refs, ~ALL and ~DEFAULT_BRANCH (main), and a PUT to a ruleset merges into it.
+# refs, ~ALL and ~DEFAULT_BRANCH (main), or fails when GH_RULES_FAIL is set, and
+# a PUT to a ruleset merges into it.
 gh=$work/gh
 mkdir -p "$work/wizbin"
 cat >"$work/wizbin/gh" <<'STUB'
@@ -255,6 +256,7 @@ case "$1 $2" in
   "auth status") exit 0 ;;
   "variable get") echo Iv1.client; exit 0 ;;
   "secret list") echo RELEASE_BOT_PRIVATE_KEY; exit 0 ;;
+  "variable set" | "secret set") cat >/dev/null; exit 0 ;;
 esac
 shift # api
 method=GET path="" filter=""
@@ -280,6 +282,7 @@ case $path in
     fi
     body=$(cat "$file") ;;
   repos/*/rules/branches/*)
+    [[ -z ${GH_RULES_FAIL:-} ]] || exit 1
     body=$(rulesets | jq --arg b "${path##*/}" '[.[] | select(.enforcement == "active") | . as $rs
       | select(any(.conditions.ref_name.include[];
           . == "~ALL" or . == "refs/heads/\($b)" or (. == "~DEFAULT_BRANCH" and $b == "main")))
@@ -295,6 +298,8 @@ STUB
 printf '#!/usr/bin/env bash\necho %s\n' "'{\"id\":123}'" >"$work/wizbin/curl"
 printf '#!/usr/bin/env bash\ncat >/dev/null\nprintf sig\n' >"$work/wizbin/openssl"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$work/wizbin/npm"
+# The wizard opens pages in a browser, so those commands do nothing here.
+for opener in open xdg-open wslview; do printf '#!/usr/bin/env bash\n' >"$work/wizbin/$opener"; done
 chmod +x "$work/wizbin"/*
 
 pr_rule='{"type":"pull_request"}'
@@ -370,6 +375,19 @@ check "step 5 adds stable to the ruleset that requires the guard" \
 check "without requiring the guard twice" \
   has '[.rules[].parameters.required_status_checks[]?] | length == 1' 1
 check "and then passes" grep -q '^  ✓ 5\.' <<<"$(step_line 5 | tail -n1)"
+
+wizard_repo
+ruleset 1 "Require PR" '["~DEFAULT_BRANCH","refs/heads/stable"]' "[$pr_rule,$guard_rule]"
+before=$(cat "$gh/rulesets/1.json")
+out=$(yes '' | head -n 40 | wizard --redo)
+check "--redo leaves rulesets that are already right alone" [ "$(cat "$gh/rulesets/1.json")" = "$before" ]
+check "and says steps 4 and 5 are done" grep -q '✓ promotion-guard is required on main and stable' <<<"$out"
+
+wizard_repo
+ruleset 1 "Require PR" '["~DEFAULT_BRANCH","refs/heads/stable"]' "[$pr_rule,$guard_rule]"
+out=$(GH_RULES_FAIL=1 wizard --check)
+check "rules GitHub doesn't return block step 4 rather than read as missing" \
+  grep -q "^  – 4\..*didn't return the rules on main and stable" <<<"$(step_line 4)"
 
 echo
 echo "$passed passed, $failed failed"

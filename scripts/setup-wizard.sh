@@ -342,22 +342,41 @@ main_pr_ruleset() {
   echo "$id"
 }
 
-# release_branches prints the branches the PR rules must cover, one per line:
+# RELEASE_BRANCHES holds the branches the PR rules must cover, space-separated:
 # the integration branch, stable (even before stage 8 creates it) and beta
 # when it exists. GitHub works out a branch's rules from its name, so a
 # branch that doesn't exist yet can be checked too.
-release_branches() {
-  printf '%s\n' "$INTEGRATION" stable
-  if gh api "repos/$REPO/branches/beta" >/dev/null 2>&1; then echo beta; fi
+RELEASE_BRANCHES=""
+find_release_branches() {
+  RELEASE_BRANCHES="$INTEGRATION stable"
+  if gh api "repos/$REPO/branches/beta" >/dev/null 2>&1; then RELEASE_BRANCHES+=" beta"; fi
 }
 
-# lacking <jq condition>: the release branches none of whose active rules
-# meet the condition, one per line.
-lacking() {
-  local branch
-  while IFS= read -r branch; do
-    [[ "$(gh api "repos/$REPO/rules/branches/$branch" --jq "any(.[]; $1)")" == true ]] || echo "$branch"
-  done < <(release_branches)
+# branches_without <jq condition> sets WITHOUT to the release branches none of
+# whose active rules meet the condition, and UNREADABLE to those GitHub didn't
+# return the rules of.
+WITHOUT=() UNREADABLE=()
+branches_without() {
+  WITHOUT=() UNREADABLE=()
+  local branch met
+  for branch in $RELEASE_BRANCHES; do
+    if ! met=$(gh api "repos/$REPO/rules/branches/$branch" --jq "any(.[]; $1)" 2>/dev/null); then
+      UNREADABLE+=("$branch")
+    elif [[ $met != true ]]; then
+      WITHOUT+=("$branch")
+    fi
+  done
+}
+
+ruleset_name() { gh api "repos/$REPO/rulesets/$1" --jq .name; }
+
+# include_branches <branch>... prints a jq filter that turns a ruleset into
+# its conditions with the branches added to the includes. The includes keep
+# their order, and the excludes are kept.
+include_branches() {
+  local refs
+  refs=$(printf 'refs/heads/%s\n' "$@" | jq -R . | jq -sc .)
+  printf '.conditions | .ref_name.include = ((.ref_name.include // []) as $had | $had + (%s - $had))' "$refs"
 }
 
 # and_list prints its arguments as "a", "a and b" or "a, b and c".
@@ -466,13 +485,19 @@ check_4() {
     return
   fi
   COVER_RULESET=$(main_pr_ruleset)
-  while IFS= read -r name; do UNCOVERED+=("$name"); done < <(lacking "$PR_RULE")
+  find_release_branches
+  branches_without "$PR_RULE"
+  if (( ${#UNREADABLE[@]} )); then
+    is blocked "GitHub didn't return the rules on $(and_list "${UNREADABLE[@]}")"
+    return
+  fi
+  UNCOVERED=(${WITHOUT[@]+"${WITHOUT[@]}"})
   (( ${#UNCOVERED[@]} )) && todo+=("no PR rule on $(and_list "${UNCOVERED[@]}")")
   (( ${#RULESETS_TODO[@]} )) && todo+=("${#RULESETS_TODO[@]} of $all PR rulesets don't let the app bypass them")
   if (( ${#todo[@]} )); then
     is todo "$(join_details "${todo[@]}")"
   else
-    is done "PR rules on $(and_list $(release_branches)), and the app bypasses all $all PR rulesets"
+    is done "PR rules on $(and_list $RELEASE_BRANCHES), and the app bypasses all $all PR rulesets"
   fi
 }
 
@@ -488,12 +513,15 @@ check_5() {
     is blocked "$REPO has no ruleset that requires a PR"
     return
   fi
-  local branch
-  while IFS= read -r branch; do UNGUARDED+=("$branch"); done < <(lacking "$GUARD_RULE")
-  if (( ${#UNGUARDED[@]} )); then
+  find_release_branches
+  branches_without "$GUARD_RULE"
+  UNGUARDED=(${WITHOUT[@]+"${WITHOUT[@]}"})
+  if (( ${#UNREADABLE[@]} )); then
+    is blocked "GitHub didn't return the rules on $(and_list "${UNREADABLE[@]}")"
+  elif (( ${#UNGUARDED[@]} )); then
     is todo "not required on $(and_list "${UNGUARDED[@]}")"
   else
-    is done "required on $(and_list $(release_branches))"
+    is done "required on $(and_list $RELEASE_BRANCHES)"
   fi
 }
 
@@ -723,40 +751,48 @@ JSON
 }
 
 stage_4() {
+  if (( ! ${#UNCOVERED[@]} && ! ${#RULESETS_TODO[@]} )); then
+    ok "$DETAIL"
+    return
+  fi
   if (( ${#UNCOVERED[@]} )); then
     stage_4_cover
   fi
   if (( ${#RULESETS_TODO[@]} )); then
     stage_4_bypass
   fi
-  if (( ! ${#UNCOVERED[@]} && ! ${#RULESETS_TODO[@]} )); then
-    ok "$DETAIL"
-  fi
 }
 
 # stage_4_cover adds the release branches no PR rule covers to the main PR
 # ruleset, keeping its other branches and conditions.
 stage_4_cover() {
-  local name refs
-  name=$(gh api "repos/$REPO/rulesets/$COVER_RULESET" --jq .name)
+  local name skip
+  name=$(ruleset_name "$COVER_RULESET")
+  skip="Add $(and_list "${UNCOVERED[@]}") to $REPO's '$name' ruleset (Settings → Rules)"
   say "Without a PR rule, a release branch takes direct pushes, which skip the promotion guard."
   say "No PR rule applies to $(and_list "${UNCOVERED[@]}")."
   if ! confirm "Add $(and_list "${UNCOVERED[@]}") to ruleset '$name' ($COVER_RULESET)?"; then
-    SKIPPED+=("Add $(and_list "${UNCOVERED[@]}") to $REPO's '$name' ruleset (Settings → Rules)")
+    SKIPPED+=("$skip")
     return
   fi
-  refs=$(printf 'refs/heads/%s\n' "${UNCOVERED[@]}" | jq -R . | jq -s .)
-  gh api "repos/$REPO/rulesets/$COVER_RULESET" --jq \
-    "{conditions: (.conditions | .ref_name.include = ((.ref_name.include // []) as \$had | \$had + ($refs - \$had)))}" |
+  local added=("${UNCOVERED[@]}")
+  gh api "repos/$REPO/rulesets/$COVER_RULESET" --jq "{conditions: ($(include_branches "${added[@]}"))}" |
     gh api -X PUT "repos/$REPO/rulesets/$COVER_RULESET" --input - >/dev/null
-  ok "'$name' covers $(and_list "${UNCOVERED[@]}")"
+  # check_4 again: an exclude in the ruleset can still leave a branch out.
+  check_4
+  if (( ${#UNCOVERED[@]} )); then
+    warn "Still no PR rule on $(and_list "${UNCOVERED[@]}"): check the ruleset's excluded branches (Settings → Rules)."
+    SKIPPED+=("$skip")
+  else
+    ok "'$name' covers $(and_list "${added[@]}")"
+  fi
 }
 
 stage_4_bypass() {
   say "Every ruleset that requires a PR on the release branches needs the app as a bypass actor,"
   say "or its fast-forwards are rejected. These don't have it yet:"
   local line id name
-  for line in "${RULESETS_TODO[@]}"; do note "  - ${line#*$'\t'} (${line%%$'\t'*})"; done
+  for line in ${RULESETS_TODO[@]+"${RULESETS_TODO[@]}"}; do note "  - ${line#*$'\t'} (${line%%$'\t'*})"; done
   if ! confirm "Add $RELEASE_APP_SLUG as a bypass actor on them?"; then
     SKIPPED+=("$RELEASE_APP_SLUG as a bypass actor on $REPO's PR rulesets")
     return
@@ -776,17 +812,21 @@ stage_5() {
   say "With the promotion guard required, the merge button stays shut on promotion PRs, so it"
   say "can't squash one. The check is added to the rules already required, not in place of them."
   say "Creating a release branch skips the required checks: the guard never ran on the commit pushed."
-  local name refs
-  name=$(gh api "repos/$REPO/rulesets/$GUARD_RULESET" --jq .name)
+  if (( ! ${#UNGUARDED[@]} )); then
+    ok "promotion-guard is $DETAIL"
+    return
+  fi
+  local name skip
+  name=$(ruleset_name "$GUARD_RULESET")
+  skip="Require the promotion-guard check on $(and_list "${UNGUARDED[@]}") (Settings → Rules)"
   if ! confirm "Require the 'promotion-guard' check on $(and_list "${UNGUARDED[@]}") in ruleset '$name' ($GUARD_RULESET)?"; then
-    SKIPPED+=("Require the promotion-guard check on $(and_list "${UNGUARDED[@]}") (Settings → Rules)")
+    SKIPPED+=("$skip")
     return
   fi
   # The ruleset gets the check unless it has it, and the branches it lacks.
-  refs=$(printf 'refs/heads/%s\n' "${UNGUARDED[@]}" | jq -R . | jq -s .)
   gh api "repos/$REPO/rulesets/$GUARD_RULESET" --jq "
     {context: \"promotion-guard\", integration_id: 15368} as \$guard
-    | {conditions: (.conditions | .ref_name.include = ((.ref_name.include // []) as \$had | \$had + ($refs - \$had))),
+    | {conditions: ($(include_branches "${UNGUARDED[@]}")),
       rules: (if any(.rules[]; .type == \"required_status_checks\")
         then [.rules[] | if .type == \"required_status_checks\"
           then .parameters.required_status_checks |= (if any(.[]; .context == \"promotion-guard\") then . else . + [\$guard] end)
@@ -800,7 +840,7 @@ stage_5() {
     ok "promotion-guard is $DETAIL"
   else
     warn "promotion-guard is still $DETAIL: check the ruleset's excluded branches (Settings → Rules)."
-    SKIPPED+=("Require the promotion-guard check on $(and_list "${UNGUARDED[@]}") (Settings → Rules)")
+    SKIPPED+=("$skip")
   fi
 }
 
