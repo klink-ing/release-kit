@@ -792,18 +792,33 @@ npm_login() {
 }
 NEED_LOGIN="npm login, then rerun the wizard"
 
+# No JSON, or an npm error object, makes it fail, so a failed npm command
+# isn't read as "no trusted publisher".
 trust_records() {
-  sed -n '/^[[{]/,$p' | jq -s '[.[] | if type == "array" then .[] else . end | select(type == "object" and has("permissions"))]' 2>/dev/null
+  tr -d '\r' | sed -n '/^[[{]/,$p' | jq -se 'if length == 0 then error("no output") else . end
+    | [.[] | if type == "array" then .[] else . end | objects]
+    | if any(.[]; has("error")) then error("npm failed") else map(select(has("permissions"))) end' 2>/dev/null
+}
+
+# on_tty runs a command on a pseudo-terminal and prints its output, so it can
+# be captured. npm only opens its browser 2FA check when stdout is a terminal;
+# piped, it fails with EOTP instead.
+on_tty() {
+  if script --version 2>/dev/null | grep -q util-linux; then
+    script -qec "$(printf '%q ' "$@")" /dev/null
+  else
+    script -q /dev/null "$@"
+  fi
 }
 
 stage_9_publisher() {
   local out records
   say "Checking $NPM_PACKAGE's trusted publishers. npm may ask you to sign in in a browser."
-  out=$(npm trust list "$NPM_PACKAGE" --json | tee /dev/tty) || true
+  out=$(on_tty npm trust list "$NPM_PACKAGE" --json --color=false | tee /dev/tty) || true
   printf '\n'
   records=$(trust_records <<<"$out") || records=""
   if [[ -z $records ]]; then
-    warn "Couldn't read npm trust list's output."
+    warn "Couldn't read npm trust list's output (see above)."
     confirm "Does a record for $REPO and release.yml include createPackage?" && return 0
     return 1
   fi
