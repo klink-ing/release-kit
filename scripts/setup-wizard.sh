@@ -28,12 +28,19 @@ WRITTEN_ENV=()    # KEYs written to ENV_FILE this run
 WRITTEN_SECRET=() # secret NAMEs set this run
 SKIPPED=()        # things we couldn't do (e.g. gh missing)
 
-# _clear wipes the terminal so only the current step is on screen. No-op when
-# output isn't a terminal, so piped logs stay readable.
+# _clear starts a fresh screen so only the current step is on it. It scrolls
+# what's there up into the scrollback rather than erasing it: tput clear can
+# wipe the scrollback too, and some terminals drop the erased screen, taking
+# the commands typed before the wizard with them. No-op when output isn't a
+# terminal, so piped logs stay readable.
 _clear() {
   [[ -t 1 ]] || return 0
-  if command -v tput >/dev/null 2>&1 && tput clear 2>/dev/null; then return 0; fi
-  printf '\033[2J\033[3J\033[H'
+  local rows i
+  rows=$(stty size </dev/tty 2>/dev/null) || true
+  rows=${rows%% *}
+  [[ $rows =~ ^[0-9]+$ ]] || rows=24
+  for ((i = 0; i < rows; i++)); do printf '\n'; done
+  printf '\033[H'
 }
 
 # banner "Title" shows the opening frame: what this wizard does.
