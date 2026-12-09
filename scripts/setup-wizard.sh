@@ -793,9 +793,12 @@ npm_login() {
 NEED_LOGIN="npm login, then rerun the wizard"
 
 # No JSON, or an npm error object, makes it fail, so a failed npm command
-# isn't read as "no trusted publisher".
+# isn't read as "no trusted publisher". Output from on_tty carries terminal
+# codes, npm's spinner (braille) and the terminal's echo of ^D in front of the
+# JSON, so those go before looking for the line that opens it.
 trust_records() {
-  tr -d '\r' | sed -n '/^[[{]/,$p' | jq -se 'if length == 0 then error("no output") else . end
+  perl -CSD -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e[()][0-9A-Za-z]//g; s/[\x{2800}-\x{28FF}]//g; s/[\x00-\x08\x0b-\x1f\x7f]//g; s/\^D//g' |
+    sed -n '/^[[{]/,$p' | jq -se 'if length == 0 then error("no output") else . end
     | [.[] | if type == "array" then .[] else . end | objects]
     | if any(.[]; has("error")) then error("npm failed") else map(select(has("permissions"))) end' 2>/dev/null
 }
@@ -814,7 +817,7 @@ on_tty() {
 stage_9_publisher() {
   local out records
   say "Checking $NPM_PACKAGE's trusted publishers. npm may ask you to sign in in a browser."
-  out=$(on_tty npm trust list "$NPM_PACKAGE" --json --color=false | tee /dev/tty) || true
+  out=$(on_tty npm trust list "$NPM_PACKAGE" --json --color=false --progress=false | tee /dev/tty) || true
   printf '\n'
   records=$(trust_records <<<"$out") || records=""
   if [[ -z $records ]]; then
