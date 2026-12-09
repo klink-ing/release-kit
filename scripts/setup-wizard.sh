@@ -780,7 +780,10 @@ stage_4_cover() {
     gh api -X PUT "repos/$REPO/rulesets/$COVER_RULESET" --input - >/dev/null
   # check_4 again: an exclude in the ruleset can still leave a branch out.
   check_4
-  if (( ${#UNCOVERED[@]} )); then
+  if [[ $STATUS == blocked ]]; then
+    warn "Couldn't check the change: $DETAIL."
+    SKIPPED+=("$skip")
+  elif (( ${#UNCOVERED[@]} )); then
     warn "Still no PR rule on $(and_list "${UNCOVERED[@]}"): check the ruleset's excluded branches (Settings → Rules)."
     SKIPPED+=("$skip")
   else
